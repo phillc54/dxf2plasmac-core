@@ -1,5 +1,7 @@
 __pycache__/
 .pixi/
+build/
+dist/
 pixi.lock
 .gitattributes
 *.d2p

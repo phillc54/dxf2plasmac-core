@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         # setup is complete so apply preferences
         self.apply_preferences()
 
+
     def settings_toggle(self):
         ''' toggle view between main and settings pages '''
         self.stack.setCurrentIndex(not self.stack.currentIndex())
@@ -286,7 +287,9 @@ class MainWindow(QMainWindow):
         self.dxf_gui.leadin_color = self.leadin.text()
         self.dxf_gui.invalid_color = self.invalid.text()
         self.dxf_gui.current_path = self.current_path
-        self.materials.setText(Path(self.material_file).name)
+        if self.material_file:
+            self.materials.setText(Path(self.material_file).name)
+            self.dxf_gui.load_material_file(self.material_file)
         self.dxf_gui.canvas.setStyleSheet(f'background-color: {self.canvas.text()}')
         for layer in self.dxf_gui.D2P.layers:
             for path in self.dxf_gui.D2P.sequences[layer]['lead-in']:
@@ -411,7 +414,7 @@ class MainWindow(QMainWindow):
             f.write(f'Invalid = {self.invalid.text()}\n')
             f.write(f'Last Path = {self.dxf_gui.current_path}\n')
             f.write(f'Geometry = {geom}\n')
-            f.write(f'Material File = {Path(self.material_file).name}\n')
+            f.write(f'Material File = {self.material_file}\n')
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
