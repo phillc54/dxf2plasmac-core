@@ -9,6 +9,7 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -61,14 +62,14 @@ class MainWindow(QMainWindow):
         self.dxf_gui = DXFGUI('metric', self.icon_color)
         self.stack.insertWidget(0, self.dxf_gui)
         self.stack.setCurrentIndex(0)
-        self.dxf_gui.D2P.lead_type = 'arc'
-        self.dxf_gui.D2P.lead_length = 3.0
-        self.dxf_gui.D2P.last_cut = (0.0, 0.0)
-        self.dxf_gui.D2P.flattening_distance = 0.025
-        self.dxf_gui.D2P.gap_tolerance = 0.001
-        self.dxf_gui.D2P.lead_angle = 45
-        self.dxf_gui.D2P.precision = 2
-        self.dxf_gui.D2P.small_hole = 32
+        # self.dxf_gui.D2P.lead_type = 'arc'
+        # self.dxf_gui.D2P.lead_length = 3.0
+        # self.dxf_gui.D2P.last_cut = (0.0, 0.0)
+        # self.dxf_gui.D2P.flattening_distance = 0.025
+        # self.dxf_gui.D2P.gap_tolerance = 0.001
+        # self.dxf_gui.D2P.lead_angle = 45
+        # self.dxf_gui.D2P.precision = 2
+        # self.dxf_gui.D2P.small_hole = 32
         # self.dxf_gui.load_material_file(self.material_file)#'test/test_material.cfg')
         self.dxf_gui.sidebar_container.setFixedWidth(160)
         self.dxf_gui.menu_width = 160
@@ -93,6 +94,8 @@ class MainWindow(QMainWindow):
         b.clicked.connect(self.shutdown)
         self.dxf_gui.toolbar.addStretch()
         self.dxf_gui.toolbar.addWidget(b)
+
+        self.apply_prefs()
 
         # self.prefs_file = str(Path.home() / 'dxf2plasmac.pref')
         # # self.create_main_page()
@@ -185,37 +188,43 @@ class MainWindow(QMainWindow):
         canvas.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(canvas, 1, 3)
         self.canvas = QPushButton()
-        self.canvas.clicked.connect(self.set_color)
+        self.canvas.clicked.connect(self.change_color)
         layout.addWidget(self.canvas, 1, 4)
         rapid = QLabel('Rapid Move')
         rapid.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(rapid, 2, 3)
         self.rapid = QPushButton()
+        self.rapid.clicked.connect(self.change_color)
         layout.addWidget(self.rapid, 2, 4)
         internal = QLabel('Internal Cut')
         internal.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(internal, 3, 3)
         self.internal = QPushButton()
+        self.internal.clicked.connect(self.change_color)
         layout.addWidget(self.internal, 3, 4)
         external = QLabel('External Cut')
         external.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(external, 4, 3)
         self.external = QPushButton()
+        self.external.clicked.connect(self.change_color)
         layout.addWidget(self.external, 4, 4)
         shape = QLabel('Original Shape')
         shape.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(shape, 4, 3)
+        layout.addWidget(shape, 5, 3)
         self.shape = QPushButton()
-        layout.addWidget(self.shape, 4, 4)
+        self.shape.clicked.connect(self.change_color)
+        layout.addWidget(self.shape, 5, 4)
         leadin = QLabel('Lead-in')
         leadin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(leadin, 5, 3)
+        layout.addWidget(leadin, 6, 3)
         self.leadin = QPushButton()
-        layout.addWidget(self.leadin, 5, 4)
+        self.leadin.clicked.connect(self.change_color)
+        layout.addWidget(self.leadin, 6, 4)
         invalid = QLabel('Invalid')
         invalid.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(invalid, 7, 3)
         self.invalid = QPushButton()
+        self.invalid.clicked.connect(self.change_color)
         layout.addWidget(self.invalid, 7, 4)
         # material widgets
         materials = QLabel('Material File')
@@ -241,8 +250,27 @@ class MainWindow(QMainWindow):
         actions.addWidget(close)
         close.setFocus()
 
-    def set_color(self):
-        print('set_color')
+    def change_color(self):
+        print(f'change_color from {self.sender()} to {self.sender().text()}')
+        # ''' select a new color '''
+        # color = Color(title=f'Choose A {title} Color', initial_color=widget.cget('fg_color')).get()
+        # if color:
+        #     widget.configure(text=color, fg_color=color)
+        # self.update_idletasks()
+        # self.focus_force()
+
+        color = QColorDialog.getColor(initial=QColor(f'{self.sender().text()}'), parent=self, title="Select a Color")
+
+        # Check if the user clicked "OK" rather than "Cancel"
+        if color.isValid():
+            hex_code = color.name()          # e.g., '#3498db'
+            rgb = color.getRgb()[:3]         # e.g., (52, 152, 219)
+            print(f"Selected: {hex_code} | RGB: {rgb}")
+
+            # Apply the selected color to the button's background
+            # self.btn.setStyleSheet(f"background-color: {hex_code};")
+
+
 
     def set_material_file(self, _event):
         hint = self.material_file if self.material_file else self.current_path
@@ -260,8 +288,24 @@ class MainWindow(QMainWindow):
         self.save_preferences()
 
     def apply_prefs(self):
-        self.get_preferences()
-        self.canvas.config(bg=self.canvas_color)
+        ''' applies preference page widget values to the gui '''
+        self.dxf_gui.D2P.units = self.units.currentText()
+        self.dxf_gui.D2P.precision = int(self.precision.currentText())
+        self.dxf_gui.D2P.lead_length = self.lead_length.value()
+        self.dxf_gui.D2P.lead_angle = self.lead_angle.value()
+        self.dxf_gui.D2P.lead_type = self.lead_type.currentText()
+        self.dxf_gui.D2P.small_hole = self.small_hole.value()
+        self.dxf_gui.D2P.flattening_distance = self.flattening.value()
+        self.dxf_gui.D2P.gap_tolerance = self.gap.value()
+        self.dxf_gui.canvas_color = self.canvas.text()
+        self.dxf_gui.rapid_color = self.rapid.text()
+        self.dxf_gui.cut_color_internal = self.internal.text()
+        self.dxf_gui.cut_color_external = self.external.text()
+        self.dxf_gui.shape_color = self.shape.text()
+        self.dxf_gui.leadin_color = self.leadin.text()
+        self.dxf_gui.invalid_color = self.invalid.text()
+        print(f'1 self.canvas.text(): {self.canvas.text()}')
+        self.dxf_gui.canvas.setStyleSheet(f'background-color: {self.canvas.text()}')#config(bg=self.canvas_color)
         for layer in self.dxf_gui.D2P.layers:
             for path in self.dxf_gui.D2P.sequences[layer]['lead-in']:
                 self.dxf_gui.D2P.sequences[layer]['lead-in'][path]['length'] = self.dxf_gui.D2P.lead_length
@@ -273,6 +317,8 @@ class MainWindow(QMainWindow):
 
     def reload_prefs(self):
         print('relaod_prefs')
+        self.load_preferences()
+        self.apply_prefs()
 
     def get_preferences(self):
         ''' applies preference page widget values to the preference variables '''
@@ -303,21 +349,12 @@ class MainWindow(QMainWindow):
         self.flattening.setValue(self.dxf_gui.D2P.flattening_distance)
         self.gap.setValue(self.dxf_gui.D2P.gap_tolerance)
         self.canvas.setText(self.dxf_gui.canvas_color)
-        self.canvas.setStyleSheet('background-color: f"{self.dxf_gui.canvas_color}"')
         self.rapid.setText(self.dxf_gui.rapid_color)
-        self.rapid.setStyleSheet('background-color: f"{self.dxf_gui.rapid_color}"')
         self.internal.setText(self.dxf_gui.cut_color_internal)
-        self.internal.setStyleSheet('background-color: f"{self.dxf_gui.cut_color_internal_color}"')
         self.external.setText(self.dxf_gui.cut_color_external)
-        self.external.setStyleSheet('background-color: f"{self.dxf_gui.cut_color_external_color}"')
         self.shape.setText(self.dxf_gui.shape_color)
-        self.shape.setStyleSheet('background-color: f"{self.dxf_gui.shape_color}"')
         self.leadin.setText(self.dxf_gui.leadin_color)
-        self.leadin.setStyleSheet('background-color: f"{self.dxf_gui.leadin_color}"')
-        print(f"self.leadin.setStyleSheet('background-color: f'{self.dxf_gui.leadin_color}'')")
-
         self.invalid.setText(self.dxf_gui.invalid_color)
-        self.invalid.setStyleSheet('background-color: f"{self.dxf_gui.invalid_color}"')
 
     def load_preferences(self):
         ''' load variables with appropriate values from preferences file '''
@@ -348,7 +385,7 @@ class MainWindow(QMainWindow):
                             self.rapid.setText(data.strip())
                         case 'Internal Cut':
                             self.internal.setText(data.strip())
-                        case 'Ex.dxf_guiternal Cut':
+                        case 'External Cut':
                             self.external.setText(data.strip())
                         case 'Original Shape':
                             self.shape.setText(data.strip())
@@ -401,6 +438,16 @@ class MainWindow(QMainWindow):
             self.invalid.setText('#ff0000')
             self.current_path = str(Path.home())
             self.save_preferences()
+        self.set_button_colors()
+
+    def set_button_colors(self):
+        self.canvas.setStyleSheet(f'background-color: {self.canvas.text()}')
+        self.rapid.setStyleSheet(f'background-color: {self.rapid.text()}')
+        self.internal.setStyleSheet(f'background-color: {self.internal.text()}')
+        self.external.setStyleSheet(f'background-color: {self.external.text()}')
+        self.shape.setStyleSheet(f'background-color: {self.shape.text()}')
+        self.leadin.setStyleSheet(f'background-color: {self.leadin.text()}')
+        self.invalid.setStyleSheet(f'background-color: {self.invalid.text()}')
 
     def save_preferences(self):
         ''' save variables values to preferences file '''
@@ -430,9 +477,9 @@ class MainWindow(QMainWindow):
 if __name__ == '__main__':
     app = QApplication(sys.argv)
     app.setStyleSheet("""
-        QWidget {
-            background-color: #A9A9A9
-        }
+        # QWidget {
+        #     background-color: #A9A9A9
+        # }
 
 /*        QGraphicsView {
             background-color: #808080;
