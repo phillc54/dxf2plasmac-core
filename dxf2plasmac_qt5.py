@@ -232,14 +232,14 @@ class DXFGUI(QFrame):
         self.gcode_file = ''
         self.selected_item = ''
         self.cross_marker = None
-        self.canvas_color = '#808080'
-        self.shape_color = '#606060'
-        self.rapid_color = '#B0B0B0'
-        self.leadin_color = '#0000B0'
-        self.cut_color_external = '#B00000'
-        self.cut_color_internal = '#00B000'
-        self.invalid_color  = '#FF00FF'
-        self.cross_marker_color = '#FF0000'
+        self.canvas_color = '#9a9a9a'
+        self.shape_color = '#5d5d5d'
+        self.rapid_color = '#bebebe'
+        self.leadin_color = '#3c70f7'
+        self.cut_color_external = '#dc0000'
+        self.cut_color_internal = '#00dc00'
+        self.invalid_color  = '#ffff00'
+        self.cross_marker_color = '#ff0000'
         self.icon_color = icon_color
         self.menu_width = 120
         self.canvas.setStyleSheet(f'background-color: f"{self.canvas_color}"')
@@ -381,7 +381,7 @@ class DXFGUI(QFrame):
             originPen = QPen(Qt.black, 2)
             originPen.setCosmetic(True)
             originBrush = QBrush(Qt.black)
-            for angle in [45, 225]:
+            for angle in [90, 270]:
                 origin = QGraphicsEllipseItem(spot / -2, spot / -2, spot, spot)
                 origin.setStartAngle(angle * 16)
                 origin.setSpanAngle(90 * 16)
