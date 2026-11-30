@@ -562,12 +562,13 @@ class DXFGUI(QFrame):
         self.pierce_delay.setValue(float(self.D2P.material['pd']))
 
     def material_selected(self, _event):
-        ''' new material selected '''
+        ''' new material selected ''' # 1: Default
         material = self.material_select.currentText()
-        self.D2P.select_material(material.split(':')[0].strip())
-        self.show_material()
-        if self.D2P.loaded_file:
-            self.do_plot()
+        if material != '1: Default':
+            self.D2P.select_material(material.split(':')[0].strip())
+            self.show_material()
+            if self.D2P.loaded_file:
+                self.do_plot()
 
     def kerf_width_changed(self, value):
         ''' kerf width changed, redraw if required '''
