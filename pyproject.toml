@@ -1,0 +1,22 @@
+[tool.basedpyright]
+reportAny = "none"
+reportAttributeAccessIssue = "none"
+reportGeneralTypeIssues = "none"
+reportMissingImports = "none"
+reportMissingModuleSource = "none"
+reportMissingParameterType = "none"
+reportUnannotatedClassAttribute = "none"
+reportUndefinedVariable = "none"
+reportUnknownArgumentType = "none"
+reportUnknownLambdaType = "none"
+reportUnknownMemberType = "none"
+reportUnknownParameterType = "none"
+reportUnknownVariableType = "none"
+reportUntypedBaseClass = "none"
+reportUnusedCallResult = "none"
+
+[tool.ruff.lint]
+ignore = [
+    "BLE001",   # do not catch blind exception
+    "F821",     # undefined name
+]
