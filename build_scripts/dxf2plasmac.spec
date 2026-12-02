@@ -1,28 +1,17 @@
 # -*- mode: python -*-
 import os
 
-# import CTkColorPicker
-# import ctkmessagebox2
-
 block_cipher = None
 
 root = os.getcwd()
-# main_script = os.path.join(root, 'src', 'main.py')
-# assets = os.path.join(root, 'src', 'assets')
-# app_icon = os.path.join(assets, 'dxf2plasmac.icns')
-main_script = os.path.join(root, 'standalone.py')
-assets = os.path.join(root, 'src', 'dxf2plasmac', 'assets')
+main_script = os.path.join(root, 'main.py')
+assets = os.path.join(root, 'dxf2plasmac', 'assets')
 app_icon = os.path.join(assets, 'dxf2plasmac.icns')
 
 datas = [(assets, 'assets')]
-# these don't have hooks for pyinstaller so add them to datas
-# col_path = os.path.dirname(CTkColorPicker.__file__)
-# datas += [(col_path, 'CTkColorPicker')]
-# msg_path = os.path.dirname(ctkmessagebox2.__file__)
-# datas += [(msg_path, 'ctkmessagebox2')]
 
 a = Analysis(
-    [main_script],  # Replace with your entry script
+    [main_script],
     pathex=[],
     binaries=[],
     datas=datas,
@@ -36,6 +25,7 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

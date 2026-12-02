@@ -1,7 +1,7 @@
 [workspace]
 authors = ["phillc54 <353205594+phillc54@users.noreply.github.com>"]
 channels = ["conda-forge"]
-name = "dxf2plasmac_emedded"
+name = "dxf2plasmac-pyqt5"
 platforms = ["osx-arm64"]
 version = "0.1.0"
 

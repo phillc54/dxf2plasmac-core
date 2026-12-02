@@ -1,12 +1,12 @@
 [
   {
     "label": "Run Current Script",
-    "command": "pixi run python3 -m ${ZED_STEM}",
+    "command": "pixi run python3 ${ZED_FILE}",
     "save" : "current"
   },
   {
     "label": "Run Main",
-    "command": "pixi run python3 -m standalone",
+    "command": "pixi run python3 main.py",
     "save" : "current"
   }
 ]
