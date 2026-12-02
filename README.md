@@ -1,7 +1,7 @@
 # dxf2plasmac_embedded
 A basic converter from dxf to gcode embedded in a QtPlasmaC tab.
 
-Copy add_dxf2plasmac.py and the dxf2plasmac directory from the src directory into your QtPlasmaC directory.
+Copy add_dxf2plasmac.py and the dxf2plasmac directory into your QtPlasmaC directory.
 
 Edit the existing inifile by adding the following to the [DISPLAY] section:
 
@@ -20,3 +20,5 @@ If you are using Debian Trixie then you could use the versions that install via 
 
     sudo apt install python3-ezdxf
     sudo apt install python3-shapely
+
+![Screenshot](images/dxf2plasmac-qtplasmac.png)
