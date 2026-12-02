@@ -1,19 +1,19 @@
 [tool.basedpyright]
-reportAny = "none"
-reportAttributeAccessIssue = "none"
-reportGeneralTypeIssues = "none"
-reportMissingImports = "none"
-reportMissingModuleSource = "none"
-reportMissingParameterType = "none"
-reportUnannotatedClassAttribute = "none"
-reportUndefinedVariable = "none"
-reportUnknownArgumentType = "none"
-reportUnknownLambdaType = "none"
-reportUnknownMemberType = "none"
-reportUnknownParameterType = "none"
-reportUnknownVariableType = "none"
-reportUntypedBaseClass = "none"
-reportUnusedCallResult = "none"
+reportAny = false
+reportAttributeAccessIssue = false
+reportGeneralTypeIssues = false
+reportMissingImports = false
+reportMissingModuleSource = false
+reportMissingParameterType = false
+reportUnannotatedClassAttribute = false
+reportUndefinedVariable = false
+reportUnknownArgumentType = false
+reportUnknownLambdaType = false
+reportUnknownMemberType = false
+reportUnknownParameterType = false
+reportUnknownVariableType = false
+reportUntypedBaseClass = false
+reportUnusedCallResult = false
 
 [tool.ruff.lint]
 ignore = [
