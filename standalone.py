@@ -27,7 +27,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from src.dxf2plasmac.dxf2plasmac_qt5 import DXFGUI
+from dxf2plasmac.dxf2plasmac_qt5 import DXFGUI
 
 
 def get_asset_path(relative_path: str) -> str:
