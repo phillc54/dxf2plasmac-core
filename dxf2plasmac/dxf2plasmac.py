@@ -571,6 +571,7 @@ class DXF2Plasmac:
 
 # gcode stuff #################################################################
     def write_gcode(self, gcode_file: str):
+        print(f'self.material: {self.material}')
         self.error = ''
         self.warning = []
         unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'

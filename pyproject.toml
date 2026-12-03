@@ -4,6 +4,7 @@ reportArgumentType = false
 reportAttributeAccessIssue = false
 reportImplicitRelativeImport = false
 reportMissingParameterType = false
+reportOptionalMemberAccess = false
 reportUnannotatedClassAttribute = false
 reportUndefinedVariable = false
 reportUnknownArgumentType = false
