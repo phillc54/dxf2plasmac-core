@@ -587,7 +587,7 @@ class DXFGUI(QFrame):
         try:
             self.D2P.kerf = float(value)
             if self.D2P.loaded_file:
-                self.D2P.get_points('cut')
+                self.D2P.get_points('cut', True)
                 self.error_check()
                 self.do_plot()
         except ValueError:
