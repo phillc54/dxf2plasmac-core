@@ -574,7 +574,7 @@ class DXFGUI(QFrame):
         try:
             self.D2P.kerf = float(value)
             if self.D2P.loaded_file:
-                self.D2P.get_points('cut')
+                self.D2P.get_points('cut', True)
                 self.error_check()
                 self.do_plot()
         except ValueError:
@@ -643,12 +643,12 @@ class DXFGUI(QFrame):
     def error_check(self):
         ''' display warnings and or errors '''
         QApplication.restoreOverrideCursor()
+        QApplication.processEvents()  # Let cursor translation finish first
         if self.D2P.warning:
             QMessageBox.warning(self, 'Warning', '\n'.join(self.D2P.warning))
         if self.D2P.error:
             QMessageBox.critical(self, 'Error', self.D2P.error)
             return True
-        QApplication.restoreOverrideCursor()
         return False
 
     def menu_popup(self, position, title, options) ->str:

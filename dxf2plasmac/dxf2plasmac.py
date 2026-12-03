@@ -337,7 +337,7 @@ class DXF2Plasmac:
         self.get_points('cut')
 
 # point gathering #############################################################
-    def get_points(self, mode: str):
+    def get_points(self, mode: str, reset=False):
         self.error = ''
         self.warning = []
         cut = mode == 'cut'
@@ -346,14 +346,14 @@ class DXF2Plasmac:
         for layer in self.layers:
             points[layer] = {}
             for n in self.sequences[layer]['cut']:
-                points[layer][n], last_cut, warning_in = self._path_to_points(cut, self.paths[layer][n], layer, n, last_cut)
+                points[layer][n], last_cut, warning_in = self._path_to_points(cut, self.paths[layer][n], layer, n, last_cut, reset)
                 self.warning.extend(warning_in)
         if cut:
             self.cut_points = points
         else:
             self.shape_points = points
 
-    def _path_to_points(self, cut, path, layer, path_num, last_cut):
+    def _path_to_points(self, cut, path, layer, path_num, last_cut, reset=False):
         external_cut = self.sequences[layer]['external'][path_num]
         offset = float(self.kerf) / 2 if external_cut else float(self.kerf) / -2
         l_length = self.sequences[layer]['lead-in'][path_num]['length']
@@ -452,7 +452,7 @@ class DXF2Plasmac:
             seg_list = list(range(len(segments)))
             s_list = []
             if cut:
-                idx = self.sequences[layer]['start'][path_num]
+                idx = self.sequences[layer]['start'][path_num] if not reset else 0
                 self.sequences[layer]['lead-in'][path_num]['valid'] = True
                 if idx==0:
                     default = True # use default start segment
@@ -526,7 +526,7 @@ class DXF2Plasmac:
                                 break
                             idx += 1
                             # this run didn't work
-                            if idx == len(segments):
+                            if idx >= len(segments):
                                 # less than kerf away so fail
                                 if offset - float(self.kerf) < epsilon:
                                     warning.append(f'Could not find valid lead-in for cut {path_num}')
