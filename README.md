@@ -12,3 +12,28 @@ If you are using Debian Trixie then you could use the versions that install via 
 
     sudo apt install python3-ezdxf
     sudo apt install python3-shapely
+
+## adding as subtree in lieu of existing directory
+Back up any uncommitted or local-only changes.
+
+Remove the existing folder from Git and commit the deletion:
+
+    git rm -rf dxf2plasmac
+    git commit -m "prepare for split"
+
+Add the remote:
+
+    git remote add -f sub-remote https://github.com/phillc54/dxf2plasmac-core.git
+
+Add the subtree in the previous location:
+
+    git subtree add --prefix=dxf2plasmac https://github.com/phillc54/dxf2plasmac-core.git main --squash
+
+## pushing and pulling core in a subtree
+Pull updates:
+
+    git subtree pull --prefix=dxf2plasmac sub-remote main --squash
+    
+Push edits upstream:
+
+    git subtree push --prefix=dxf2plasmac sub-remote main
