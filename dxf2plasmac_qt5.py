@@ -1,0 +1,985 @@
+import math
+import os
+import sys
+from pathlib import Path
+
+from PyQt5.QtCore import (
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+)
+from PyQt5.QtGui import (
+    QBrush,
+    QColor,
+    QCursor,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPixmap,
+)
+from PyQt5.QtWidgets import (
+    QAction,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGraphicsEllipseItem,
+    QGraphicsItem,
+    QGraphicsPathItem,
+    QGraphicsScene,
+    QGraphicsView,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QSizePolicy,
+    QSpacerItem,
+    QStyle,
+    QStyleOptionGraphicsItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+from typing_extensions import override
+
+from . import dxf2plasmac
+
+TAG_LAYER    = 0
+TAG_MODE     = 1
+TAG_SEQUENCE = 2
+TAG_SEGMENT  = 3
+TAG_TYPE     = 4
+TAG_COLOR    = 5
+
+def get_asset_path(relative_path: str) -> str:
+    ''' resolves paths for local pixi development and compiled pyinstaller bundles '''
+    try:
+        base_path = sys._MEIPASS
+    except AttributeError:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base_path, relative_path)
+
+
+class Canvas(QGraphicsView):
+    ''' QGraphicsView with no scrollbars, with mouse and button zoom/pan '''
+    def __init__(self, scene: QGraphicsScene):
+        super().__init__(scene)
+        self.setRenderHint(QPainter.Antialiasing)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.NoAnchor)
+        self.setDragMode(QGraphicsView.NoDrag)
+        self._is_panning = False
+        self._pan_mode_active = True
+        self._pan_start = None
+
+    def zoom_all(self):
+        ''' zoom to fit with a delay to ensure processing is complete '''
+        self.scene().setSceneRect(self.scene().itemsBoundingRect())
+        QTimer.singleShot(0, self.zoom_all_zoom)
+
+    def zoom_all_zoom(self):
+        ''' complete the zoom '''
+        pad = 8
+        rect = self.scene().itemsBoundingRect()
+        if not rect.isNull():
+            rect.adjust(-pad, -pad, pad, pad)
+            self.fitInView(rect, Qt.KeepAspectRatio)
+
+    def zoom_step(self, factor, anchor_pos=None):
+        ''' zoom  by mouse wheel or button steps'''
+        if anchor_pos is None:
+            anchor_pos = self.viewport().rect().center()
+        old_pos = self.mapToScene(anchor_pos)
+        self.scale(factor, factor)
+        new_pos = self.mapToScene(anchor_pos)
+        delta = new_pos - old_pos
+        self.translate(delta.x(), delta.y())
+
+    def pan_step(self, x, y):
+        ''' pan by right mouse drag or buttons'''
+        scale = self.transform().m11()
+        self.translate(x / scale, y / scale)
+
+    @override
+    def wheelEvent(self, event):
+        ''' zoom by wheel '''
+        zoom_factor = 1.05 if event.angleDelta().y() > 0 else (1 / 1.05)
+        self.zoom_step(zoom_factor, event.pos())
+
+    @override
+    def mousePressEvent(self, event):
+        ''' start pan by right mouse '''
+        if event.button() == Qt.RightButton:
+            self._is_panning = True
+            self._pan_start = event.pos()
+            self.setCursor(Qt.OpenHandCursor)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    @override
+    def mouseMoveEvent(self, event):
+        ''' pan by mouse drag '''
+        if self._is_panning and self._pan_start is not None:
+            delta = event.pos() - self._pan_start
+            self._pan_start = event.pos()
+            self.pan_step(delta.x(), delta.y())
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    @override
+    def mouseReleaseEvent(self, event):
+        ''' end pan by mouse '''
+        if self._is_panning:
+            self._is_panning = False
+            self.setCursor(Qt.ArrowCursor)
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+class OutlinePath(QGraphicsPathItem):
+    ''' simple outline path without selection '''
+    @override
+    def shape(self):
+        stroker = QPainterPathStroker()
+        stroker.setWidth(max(self.pen().widthF(), 1))
+        return stroker.createStroke(self.path())
+
+
+class OutlineCutPath(OutlinePath):
+    ''' outline path with a selection marker cross '''
+    def __init__(self, parent, path, marker_item):
+        super().__init__(path)
+        self.parent = parent
+        self.marker = marker_item
+        self.setAcceptHoverEvents(True)
+
+    def get_closest_point(self, local_pos, samples=200):
+        ''' find closest point on the path to the mouse '''
+        path = self.path()
+        closest_pt = QPointF()
+        min_dist = float('inf')
+        # coarse search along the path
+        best_t = 0.0
+        for i in range(samples + 1):
+              t = i / samples
+              pt = path.pointAtPercent(t)
+              dist = math.hypot(pt.x() - local_pos.x(), pt.y() - local_pos.y())
+              if dist < min_dist:
+                    min_dist = dist
+                    closest_pt = pt
+                    best_t = t
+        # fine search around the best_t for sub-pixel accuracy
+        step = 1.0 / samples
+        start_t = max(0.0, best_t - step)
+        end_t = min(1.0, best_t + step)
+        for i in range(21):
+          t = start_t + (end_t - start_t) * (i / 20.0)
+          pt = path.pointAtPercent(t)
+          dist = math.hypot(pt.x() - local_pos.x(), pt.y() - local_pos.y())
+          if dist < min_dist:
+            min_dist = dist
+            closest_pt = pt
+        return closest_pt
+
+    @override
+    def paint(self, painter, option, widget=None):
+        ''' hide item selection rectangle '''
+        opt = QStyleOptionGraphicsItem(option)
+        opt.state &= ~QStyle.State_Selected
+        super().paint(painter, opt, widget)
+
+    @override
+    def hoverMoveEvent(self, event):
+        ''' show and update the marker cross position '''
+        closest_pt = self.get_closest_point(event.pos())
+        self.marker.setPos(self.mapToScene(closest_pt))
+        self.marker.setVisible(True)
+        super().hoverMoveEvent(event)
+
+    @override
+    def hoverLeaveEvent(self, event):
+        ''' hide the marker cross when the mouse leaves the line.'''
+        if not self.parent.selected_item:
+            self.marker.setVisible(False)
+        if event:
+            super().hoverLeaveEvent(event)
+
+
+class DXFGUI(QFrame):
+    def __init__(self, units='metric', icon_color='#000000'):
+        super().__init__()
+        self.scene = QGraphicsScene(-5000, -5000, 10000, 10000)
+        self.scene.selectionChanged.connect(self.item_selection_changed)
+        self.canvas = Canvas(self.scene)
+        self.icon_path = get_asset_path(os.path.join('assets', 'icons'))
+        self.current_path = ''
+        self.new_file = ''
+        self.gcode_file = ''
+        self.selected_item = ''
+        self.cross_marker = None
+        self.canvas_color = '#9a9a9a'
+        self.shape_color = '#5d5d5d'
+        self.rapid_color = '#bebebe'
+        self.leadin_color = '#3c70f7'
+        self.cut_color_external = '#dc0000'
+        self.cut_color_internal = '#00dc00'
+        self.invalid_color  = '#ffff00'
+        self.cross_marker_color = '#ff0000'
+        self.icon_color = icon_color
+        self.menu_width = 120
+        self.D2P = dxf2plasmac.DXF2Plasmac(units)
+        self._setup_ui()
+
+    def import_dxf(self):
+        ''' load and process a dxf file '''
+        file, _ = QFileDialog.getOpenFileName(
+                self,
+                'Open DXF File',
+                filter='DXF File (*.dxf);;Any File (*)',
+                directory=self.current_path)
+        if file:
+            QApplication.setOverrideCursor(Qt.BusyCursor)
+            self.show_rapids.setChecked(True)
+            self.show_lead_ins.setChecked(True)
+            self.show_feeds.setChecked(True)
+            self.show_shapes.setChecked(True)
+            self.status.setText(f'dxf file: {Path(file).name}')
+            self.current_path = str(Path(file).parent)
+            self.new_file = True
+            self.D2P.open_dxf(file)
+            if self.error_check():
+                return
+            self.create_layer_widgets()
+            post = 'in' if self.D2P.units == 'imperial' else 'mm'
+            self.status.setText(f'dxf file: {Path(file).name}     Size: {self.D2P.size[0]}{post} x {self.D2P.size[1]}{post}')
+            self.do_plot()
+
+    def export_gcode(self):
+        ''' write gcode to a file '''
+        path = os.path.join(self.current_path, Path(self.D2P.loaded_file).stem)
+        file, _ = QFileDialog.getSaveFileName(
+                self,
+                'Save GCode File',
+                f'{path}.ngc',
+                filter='GCode File (*.ngc);;Any File (*)')
+        if file:
+            self.gcode_file = file
+            QApplication.setOverrideCursor(Qt.BusyCursor)
+            self.D2P.write_gcode(file)
+            self.error_check()
+
+    def reload(self):
+        ''' reload current file or project '''
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        self.show_rapids.setChecked(True)
+        self.show_lead_ins.setChecked(True)
+        self.show_feeds.setChecked(True)
+        self.show_shapes.setChecked(True)
+        self.D2P.reload_file()
+        if self.error_check():
+            return
+        # self.new_file = True # if we want to zoom all after reload
+        self.do_plot()
+
+    def open_project(self):
+        ''' open a saved project '''
+        file, _ = QFileDialog.getOpenFileName(
+                self,
+                'Open Project',
+                filter='Project File (*.d2p);;Any File(*)',
+                directory=self.current_path)
+        if file:
+            QApplication.setOverrideCursor(Qt.BusyCursor)
+            self.show_rapids.setChecked(True)
+            self.show_lead_ins.setChecked(True)
+            self.show_feeds.setChecked(True)
+            self.show_shapes.setChecked(True)
+            self.status.setText(f'project file: {Path(file).name}')
+            self.current_path = str(Path(file).parent)
+            self.new_file = True
+            self.selected_item = ''
+            self.D2P.open_project(file)
+            if self.error_check():
+                return
+            self.create_layer_widgets()
+            post = 'in' if self.D2P.units == 'imperial' else 'mm'
+            self.status.setText(f'project file: {Path(file).name}     Size: {self.D2P.size[0]}{post} x {self.D2P.size[1]}{post}')
+            self.do_plot()
+
+    def save_project(self):
+        ''' save job as a project '''
+        path = os.path.join(self.current_path, Path(self.D2P.loaded_file).stem)
+        file, _ = QFileDialog.getSaveFileName(
+                self,
+                'Save Project',
+                f'{path}.d2p',
+                filter='Project File (*.d2p);;(Any File (*)')
+        if file:
+            QApplication.setOverrideCursor(Qt.BusyCursor)
+            self.current_path = str(Path(file).parent)
+            self.D2P.save_project(file)
+            self.error_check()
+
+    def show_about(self):
+        title = f'dxf2plasmac\n\nVersion: {dxf2plasmac.VERSION}'
+        message = ('A basic converter from DXF to QtPlasmaC G-code'
+                   '\n'
+                   '\nPortions of this software utilize the following:'
+                   '\nLucide Icons <https://lucide.dev>'
+                   '\nezdxf library. <https://github.com/mozman/ezdxf>'
+                   '\nshapely library <https://github.com/shapely/shapely>'
+                   '\n'
+                   '\nLicensing info for these can be found in ATTRIBUTIONS.md'
+                  )
+        mb = QMessageBox()
+        mb.setIcon(QMessageBox.Information)
+        mb.setText(title)
+        mb.setInformativeText(message)
+        mb.setStandardButtons(QMessageBox.Ok)
+        mb.exec()
+
+    def do_plot(self):
+        ''' plot the job '''
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        self.plot(self.D2P.shape_points, 'shape', True)
+        self.plot(self.D2P.cut_points, 'cut', False)
+        if self.new_file:
+            self.canvas.zoom_all()
+            self.new_file = False
+
+    def plot(self, points, mode:str='shape', clear:bool=False):
+        ''' plot a shape or a cut '''
+        spot_min = 0.04 if self.D2P.units == 'imperial' else 1.0
+        spot = max(max(self.D2P.size[0], self.D2P.size[1]) / 50, spot_min)
+        seq = 0
+        # keep pyright quiet
+        path = ''
+        item = ''
+        # delete all existing objects
+        if clear:
+            self.scene.clear()
+            self.cross_marker = self.create_cross_marker(self.cross_marker_color)
+            self.scene.addItem(self.cross_marker)
+        # draw origin pointers once only
+        if mode == 'shape':
+            originPen = QPen(Qt.black, 2)
+            originPen.setCosmetic(True)
+            originBrush = QBrush(Qt.black)
+            for angle in [90, 270]:
+                origin = QGraphicsEllipseItem(spot / -2, spot / -2, spot, spot)
+                origin.setStartAngle(angle * 16)
+                origin.setSpanAngle(90 * 16)
+                origin.setPen(originPen)
+                origin.setBrush(originBrush)
+                self.scene.addItem(origin)
+            outer = QGraphicsEllipseItem(spot / -2, spot / -2, spot, spot)
+            outer.setPen(originPen)
+            self.scene.addItem(outer)
+        # iterate through layers
+        for layer in self.D2P.layers:
+            # iterate through paths in cut sequence
+            for point in self.D2P.sequences[layer]['cut']:
+                 # shape was too small to offset
+                if not points[layer][point]:
+                    seq += 1
+                    continue
+                # iterate through segments
+                for segment in points[layer][point]:
+                    line = points[layer][point][segment]
+                    if 'start' not in line:
+                        continue
+                    # get x and y, invert y
+                    x1 = line['start'][0]
+                    y1 = line['start'][1] * -1
+                    x2 = line['end'][0]
+                    y2 = line['end'][1] * -1
+                    color = (QColor(self.shape_color) if mode == 'shape' else
+                             QColor(self.rapid_color) if segment == 0 else
+                             QColor(self.leadin_color) if segment == 1 else
+                             QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][point] else
+                             QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][point]['valid'] else
+                             QColor(self.cut_color_internal)
+                    )
+                    seg_type = 'rapid' if segment == 0 else 'lead-in' if segment == 1 else 'feed' if mode == 'cut' else 'shape'
+                    pen = QPen(color, 2)
+                    pen.setCosmetic(True)
+                    # rapid segment
+                    if segment == 0:
+                        path = QPainterPath()
+                        path.moveTo(x1, y1)
+                        path.lineTo(x2, y2)
+                        # add an arrow to center point
+                        xc = (x1 + x2) / 2
+                        yc = (y1 + y2) / 2
+                        ang = math.atan2(y2-y1, x2-x1)
+                        xs = xc + spot * math.cos(ang + math.radians(150))
+                        ys = yc + spot * math.sin(ang + math.radians(150))
+                        xe = xc + spot * math.cos(ang + math.radians(210))
+                        ye = yc + spot * math.sin(ang + math.radians(210))
+                        path.moveTo(xs, ys)
+                        path.lineTo(xc, yc)
+                        path.lineTo(xe, ye)
+                    # arc lead-in segment
+                    elif segment == 1 and 'cp' in line:
+                        x = line['cp'][0]
+                        y = line['cp'][1] * -1
+                        r = line['r']
+                        ang = line['sa']
+                        span = line['e']
+                        path = QPainterPath()
+                        path.arcMoveTo(QRectF(x-r, y-r, r*2, r*2), ang)
+                        path.arcTo(QRectF(x-r, y-r, r*2, r*2), ang, span)
+                    # circle
+                    elif 'cp' in line:
+                        x = line['cp'][0]
+                        y = line['cp'][1] * -1
+                        r = line['r']
+                        path = QPainterPath()
+                        path.addEllipse(x-r, y-r, r*2, r*2)
+                    # line
+                    else:
+                        path = QPainterPath()
+                        path.moveTo(x1, y1)
+                        path.lineTo(x2, y2)
+                    # segment 0 (rapid) is not modifiable therefore selectable
+                    if segment == 0:
+                        item = self.scene.addPath(path, pen)
+                    else:
+                        item = OutlineCutPath(self, path, self.cross_marker) if mode == 'cut' else OutlinePath(path)
+                        item.setPen(pen)
+                        if mode == 'cut':
+                            item.setFlag(QGraphicsItem.ItemIsSelectable, True)
+                        self.scene.addItem(item)
+                    # tag all segments
+                    item.setData(TAG_LAYER, layer)#f' {layer}')
+                    item.setData(TAG_MODE, mode)
+                    item.setData(TAG_SEQUENCE, str(seq))
+                    item.setData(TAG_SEGMENT, str(line['seg']))
+                    item.setData(TAG_TYPE, seg_type)
+                    item.setData(TAG_COLOR, QColor(color).name())
+                seq += 1
+        self.hide_paths_by_tag()
+        QApplication.restoreOverrideCursor()
+
+    def hide_paths_by_tag(self):
+        ''' show/hide paths by tag '''
+#FIXME  if this causes performance hit on large files
+#       it may be worthwhile making a tag dict rather
+#       than iterating through every item in the scene
+        layer_boxes = self.layer_group.findChildren(QCheckBox)
+        hide_layers = [cb.text().strip() for cb in layer_boxes if not cb.isChecked()]
+        hide_types = []
+        if not self.show_rapids.isChecked(): hide_types.append('rapid')
+        if not self.show_lead_ins.isChecked(): hide_types.append('lead-in')
+        if not self.show_feeds.isChecked(): hide_types.append('feed')
+        if not self.show_shapes.isChecked(): hide_types.append('shape')
+        for item in self.scene.items():
+            if item == self.cross_marker:
+                continue
+            item.setVisible(True)
+            if isinstance(item, QGraphicsPathItem):
+                if hide_layers and item.data(TAG_LAYER) in hide_layers:
+                    item.setVisible(False)
+                if hide_types and item.data(TAG_TYPE) in hide_types:
+                    item.setVisible(False)
+
+    def toggle_layer_visibility(self, state, layer):
+        ''' show/hide layers by name '''
+        self.hide_paths_by_tag()
+        if state:
+            self.D2P.ignored.remove(layer)
+        else:
+            self.D2P.ignored.append(layer)
+
+    def create_cross_marker(self, color='#FF0000'):
+        ''' create a marker cross '''
+        size = self.D2P.size[0] / 40
+        pen = QPen(QColor(color), 2)
+        pen.setCosmetic(True)
+        cross_path = QPainterPath()
+        cross_path.moveTo(-size, -size)
+        cross_path.lineTo(size, size)
+        cross_path.moveTo(-size, size)
+        cross_path.lineTo(size, -size)
+        cross_item = QGraphicsPathItem(cross_path)
+        cross_item.setPen(pen)
+        cross_item.setVisible(False)
+        return cross_item
+
+    def create_layer_widgets(self):
+        ''' create layer checkboxes in the sidebar '''
+        self.clear_layout(self.layer_layout)
+        for layer in self.D2P.layers:
+            check = QCheckBox(f' {layer}')
+            if layer not in self.D2P.ignored:
+                check.setChecked(True)
+            check.stateChanged.connect(lambda s, l=layer: self.toggle_layer_visibility(s, l))
+            check.setToolTip(f'Disable layer {layer}')
+            self.layer_layout.addWidget(check)
+
+    def clear_layout(self, layout):
+        ''' remove layer checkboxes from the sidebar '''
+        if layout is not None:
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+
+    def load_material_file(self, file):
+        ''' load materials from material file '''
+        self.D2P.load_materials(file)
+        if self.error_check():
+            return
+        self.material_select.clear()
+        self.material_select.addItems(self.D2P.material_names)
+        self.show_material()
+        if self.D2P.loaded_file:
+            self.do_plot()
+
+    def show_material(self):
+        ''' display material values in the sidebar'''
+        self.kerf_width.setValue(float(self.D2P.material['kw']))
+        self.cut_speed.setValue(float(self.D2P.material['fr']))
+        self.cut_height.setValue(float(self.D2P.material['ch']))
+        self.pierce_height.setValue(float(self.D2P.material['ph']))
+        self.pierce_delay.setValue(float(self.D2P.material['pd']))
+
+    def material_selected(self, _event):
+        ''' new material selected ''' # 1: Default
+        material = self.material_select.currentText()
+        if material != '1: Default':
+            self.D2P.select_material(material.split(':')[0].strip())
+            self.show_material()
+            if self.D2P.loaded_file:
+                self.do_plot()
+
+    def kerf_width_changed(self, value):
+        ''' kerf width changed, redraw if required '''
+        try:
+            self.D2P.kerf = float(value)
+            if self.D2P.loaded_file:
+                self.D2P.get_points('cut', True)
+                self.error_check()
+                self.do_plot()
+        except ValueError:
+            pass
+
+    def get_path_coord_from_global(self, global_pos) -> QPointF:
+        ''' get pathe real coordinate from the global coordinate '''
+        path = self.selected_item
+        viewport_pos = self.canvas.viewport().mapFromGlobal(global_pos)
+        scene_pos = self.canvas.mapToScene(viewport_pos)
+        path_pos = path.mapFromScene(scene_pos)
+        return path_pos
+
+    def cut_sequence_changed(self, cut, seq, layer):
+        ''' cut sequence has been changed '''
+        # add 1 here so user doesn't see cut sequence #0
+        mini = min(self.D2P.sequences[layer]['cut']) + 1
+        maxi = max(self.D2P.sequences[layer]['cut']) + 1
+        new_seq, ok = QInputDialog.getInt(self,
+                'Cut Sequence',
+                f'Select a new cut position\nfrom {mini} to {maxi}',
+                seq + 1,
+                mini,
+                maxi,
+                1)
+        if ok and new_seq != seq + 1:
+            self.D2P.change_cut_sequence(layer, cut, new_seq)
+
+    def start_segment_changed(self, layer, cut, segment, global_pos):
+        ''' start segment has been changed '''
+        data = self.D2P.cut_points[layer][cut][int(segment)]
+        # line
+        if 'cp' not in data:
+            self.D2P.change_start_segment(layer, cut, int(segment))
+        # circle
+        else:
+            pos = self.get_path_coord_from_global(global_pos)
+            ang = math.atan2(-pos.y()-data['cp'][1], pos.x()-data['cp'][0])
+            self.D2P.change_start_angle(layer, cut, math.degrees(ang))
+
+    def lead_in_length_changed(self, cut, radius, external_cut, layer):
+        ''' lead-in length has been changed '''
+        maxi = radius if radius and radius < self.D2P.small_hole and not external_cut else 10
+        length, ok = QInputDialog.getDouble(self,
+                'Lead-in Length',
+                f'Enter a new lead-in length\nfom 0 to {maxi}',
+                self.D2P.sequences[layer]['lead-in'][cut]['length'],
+                0,
+                maxi,
+                2)
+        if ok:
+            self.D2P.change_lead_in_length(layer, cut, length)
+
+    def lead_in_angle_changed(self, cut, layer):
+        ''' lead-in angle has been changed '''
+        angle, ok = QInputDialog.getInt(self,
+                'Lead-in Angle',
+                'Enter lead-in angle:',
+                self.D2P.sequences[layer]['lead-in'][cut]['angle'],
+                10,
+                90,
+                 1)
+        if ok:
+            self.D2P.change_lead_in_angle(layer, cut, angle)
+
+    def error_check(self):
+        ''' display warnings and or errors '''
+        QApplication.restoreOverrideCursor()
+        QApplication.processEvents()  # Let cursor translation finish first
+        if self.D2P.warning:
+            QMessageBox.warning(self, 'Warning', '\n'.join(self.D2P.warning))
+        if self.D2P.error:
+            QMessageBox.critical(self, 'Error', self.D2P.error)
+            return True
+        return False
+
+    def menu_popup(self, position, title, options) ->str:
+        ''' context menu '''
+        option = ''
+        menu = QMenu(self)
+
+        def answer(text):
+            nonlocal option
+            nonlocal menu
+            option = text
+            menu.close()
+
+        menu.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        menu.setWindowModality(Qt.ApplicationModal)
+        menu.setFixedWidth(self.menu_width)
+        menu.setStyleSheet("QMenu{padding: 0px 0px; margin: 0px} QMenu::item{padding: 4px 4px; margin: 2px}")
+        title_label = QLabel(title)
+        title_label.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+        title_action = QWidgetAction(menu)
+        title_action.setDefaultWidget(title_label)
+        menu.addAction(title_action)
+        menu.addSeparator()
+        for opt in options:
+            if opt:
+                action = QAction(opt, self)
+                action.triggered.connect(lambda checked=False, a=opt: answer(a))
+                menu.addAction(action)
+        menu.exec_(position)
+        return option
+
+    def show_option_menu(self, position):
+        ''' display the context menu at the mouse cursor position '''
+        if self.selected_item:
+            seq = int(self.selected_item.data(TAG_SEQUENCE))
+            layer = self.selected_item.data(TAG_LAYER)
+            cut = self.D2P.sequences[layer]['cut'][seq]
+            path = self.D2P.paths[layer][self.D2P.sequences[layer]['cut'][seq]]
+            segment = self.selected_item.data(TAG_SEGMENT)
+            external_cut = self.D2P.sequences[layer]['external'][self.D2P.sequences[layer]['cut'][seq]]
+            radius = path.get('r', None) if isinstance(path, dict) else None
+            opts = []
+            if segment == 0:
+                return
+            title = f'Cut: #{seq + 1}'
+            opts.append('Change Cut Sequence')
+            if isinstance(path, dict) or path.is_closed:
+                opts.append('External \u2192 Internal' if self.D2P.sequences[layer]['external'][cut] else 'Internal \u2192 External')
+                opts.append('Set As Start Point')
+                if radius and radius > self.D2P.small_hole / 2 or external_cut or not radius:
+                    opts.append('Line \u2192 Arc' if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line' else 'Arc \u2192 Line')
+                    if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line':
+                        opts.append('Change Lead-in Angle')
+                opts.insert(-1, 'Change Lead-in Length')
+            opts.append('Cancel')
+            option = self.menu_popup(position, title, opts)
+            valid = True
+            match option:
+                case 'Change Cut Sequence':
+                    self.cut_sequence_changed(cut, seq, layer)
+                case 'Internal \u2192 External' | 'External \u2192 Internal':
+                    self.D2P.toggle_side(layer, cut)
+                case 'Set As Start Point':
+                    self.start_segment_changed(layer, cut, segment, position)
+                case 'Line \u2192 Arc' | 'Arc \u2192 Line':
+                    self.D2P.toggle_lead(layer, cut)
+                case 'Change Lead-in Length':
+                    self.lead_in_length_changed(cut, radius, external_cut, layer)
+                case 'Change Lead-in Angle':
+                    self.lead_in_angle_changed(cut, layer)
+                case _:
+                    valid = False
+            if valid:
+                self.error_check()
+                QTimer.singleShot(100, self.do_plot)
+            self.selected_item = ''
+            self.scene.clearSelection()
+            if self.cross_marker:
+                self.cross_marker.setVisible(False)
+
+    def item_selection_changed(self):
+        ''' item has been selected or deselected '''
+        if self.scene.selectedItems():
+            self.selected_item = self.scene.selectedItems()[0]
+            self.show_option_menu(QCursor.pos())
+        else:
+            self.selected_item = ''
+
+    def colorize_icon(self, image, color):
+        path = os.path.join(self.icon_path, image)
+        pixmap = QPixmap(path)
+        painter = QPainter(pixmap)
+        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QColor(color))
+        painter.end()
+        return QIcon(pixmap)
+
+    def _setup_ui(self):
+        ''' create the ui '''
+        # layout
+        layout = QGridLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(2)
+        # canvas at row 1 column 1
+        layout.addWidget(self.canvas, 1, 1)
+        # toolbar at row 0
+        self.toolbar = QHBoxLayout()
+        self.toolbar.setContentsMargins(0, 0, 0, 0)
+        icon_size = 32
+        pan_step = 50  # pixels per click
+        spacing = 24
+        # file
+        btn_import_dxf = QToolButton()
+        btn_import_dxf.setFixedSize(QSize(icon_size, icon_size))
+        btn_import_dxf.setIcon(self.colorize_icon('import_dxf.png', self.icon_color))
+        btn_import_dxf.setIconSize(QSize(icon_size, icon_size))
+        btn_import_dxf.setToolTip('Import DXF file')
+        btn_import_dxf.clicked.connect(self.import_dxf)
+        self.toolbar.addWidget(btn_import_dxf)
+        btn_export_gcode = QToolButton()
+        btn_export_gcode.setFixedSize(QSize(icon_size, icon_size))
+        btn_export_gcode.setIcon(self.colorize_icon('export_gcode.png', self.icon_color))
+        btn_export_gcode.setIconSize(QSize(icon_size, icon_size))
+        btn_export_gcode.setToolTip('Export Gcode file')
+        btn_export_gcode.clicked.connect(self.export_gcode)
+        self.toolbar.addWidget(btn_export_gcode)
+        self.toolbar.addSpacing(spacing)
+        # reload
+        btn_reload = QToolButton()
+        btn_reload.setFixedSize(QSize(icon_size, icon_size))
+        btn_reload.setIcon(self.colorize_icon('reload.png', self.icon_color))
+        btn_reload.setIconSize(QSize(icon_size, icon_size))
+        btn_reload.setToolTip('Reload DXF file or project')
+        btn_reload.clicked.connect(self.reload)
+        self.toolbar.addWidget(btn_reload)
+        self.toolbar.addSpacing(spacing)
+        # project
+        btn_open_project = QToolButton()
+        btn_open_project.setFixedSize(QSize(icon_size, icon_size))
+        btn_open_project.setIcon(self.colorize_icon('open_project.png', self.icon_color))
+        btn_open_project.setIconSize(QSize(icon_size, icon_size))
+        btn_open_project.setToolTip('Open a saved project')
+        btn_open_project.clicked.connect(self.open_project)
+        self.toolbar.addWidget(btn_open_project)
+        btn_save_project = QToolButton()
+        btn_save_project.setFixedSize(QSize(icon_size, icon_size))
+        btn_save_project.setIcon(self.colorize_icon('save_project.png', self.icon_color))
+        btn_save_project.setIconSize(QSize(icon_size, icon_size))
+        btn_save_project.setToolTip('Save a project')
+        btn_save_project.clicked.connect(self.save_project)
+        self.toolbar.addWidget(btn_save_project)
+        self.toolbar.addSpacing(spacing)
+        # info
+        btn_info = QToolButton()
+        btn_info.setFixedSize(QSize(icon_size, icon_size))
+        btn_info.setIcon(self.colorize_icon('info.png', self.icon_color))
+        btn_info.setIconSize(QSize(icon_size, icon_size))
+        btn_info.setToolTip('Information')
+        btn_info.clicked.connect(self.show_about)
+        self.toolbar.addWidget(btn_info)
+        self.toolbar.addSpacing(spacing)
+        # zoom
+        btn_zoom_all = QToolButton()
+        btn_zoom_all.setFixedSize(QSize(icon_size, icon_size))
+        btn_zoom_all.setIcon(self.colorize_icon('zoom_all.png', self.icon_color))
+        btn_zoom_all.setIconSize(QSize(icon_size, icon_size))
+        btn_zoom_all.clicked.connect(self.canvas.zoom_all)
+        btn_zoom_all.setToolTip('Zoom to fit')
+        self.toolbar.addWidget(btn_zoom_all)
+        self.toolbar.addSpacing(spacing)
+        btn_zoom_in = QToolButton()
+        btn_zoom_in.setFixedSize(QSize(icon_size, icon_size))
+        btn_zoom_in.setIcon(self.colorize_icon('zoom_in.png', self.icon_color))
+        btn_zoom_in.setIconSize(QSize(icon_size, icon_size))
+        btn_zoom_in.clicked.connect(lambda: self.canvas.zoom_step(1.25))
+        btn_zoom_in.setToolTip('Zoom in')
+        self.toolbar.addWidget(btn_zoom_in)
+        btn_zoom_out = QToolButton()
+        btn_zoom_out.setFixedSize(QSize(icon_size, icon_size))
+        btn_zoom_out.setIcon(self.colorize_icon('zoom_out.png', self.icon_color))
+        btn_zoom_out.setIconSize(QSize(icon_size, icon_size))
+        btn_zoom_out.clicked.connect(lambda: self.canvas.zoom_step(0.8))
+        btn_zoom_out.setToolTip('Zoom out')
+        self.toolbar.addWidget(btn_zoom_out)
+        self.toolbar.addSpacing(spacing)
+        # pan
+        btn_pan_left = QToolButton()
+        btn_pan_left.setFixedSize(QSize(icon_size, icon_size))
+        btn_pan_left.setIcon(self.colorize_icon('pan_left.png', self.icon_color))
+        btn_pan_left.setIconSize(QSize(icon_size, icon_size))
+        btn_pan_left.clicked.connect(lambda: self.canvas.pan_step(pan_step, 0))
+        btn_pan_left.setToolTip('Pan left')
+        self.toolbar.addWidget(btn_pan_left)
+        btn_pan_right = QToolButton()
+        btn_pan_right.setFixedSize(QSize(icon_size, icon_size))
+        btn_pan_right.setIcon(self.colorize_icon('pan_right.png', self.icon_color))
+        btn_pan_right.setIconSize(QSize(icon_size, icon_size))
+        btn_pan_right.clicked.connect(lambda: self.canvas.pan_step(-pan_step, 0))
+        btn_pan_right.setToolTip('Pan right')
+        self.toolbar.addWidget(btn_pan_right)
+        btn_pan_up = QToolButton()
+        btn_pan_up.setFixedSize(QSize(icon_size, icon_size))
+        btn_pan_up.setIcon(self.colorize_icon('pan_up.png', self.icon_color))
+        btn_pan_up.setIconSize(QSize(icon_size, icon_size))
+        btn_pan_up.clicked.connect(lambda: self.canvas.pan_step(0, pan_step))
+        btn_pan_up.setToolTip('Pan up')
+        self.toolbar.addWidget(btn_pan_up)
+        btn_pan_down = QToolButton()
+        btn_pan_down.setFixedSize(QSize(icon_size, icon_size))
+        btn_pan_down.setIcon(self.colorize_icon('pan_down.png', self.icon_color))
+        btn_pan_down.setIconSize(QSize(icon_size, icon_size))
+        btn_pan_down.clicked.connect(lambda: self.canvas.pan_step(0, -pan_step))
+        btn_pan_down.setToolTip('Pan down')
+        self.toolbar.addWidget(btn_pan_down)
+        self.toolbar_spacer = QSpacerItem(40, 20, QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.toolbar.addItem(self.toolbar_spacer)
+        layout.addLayout(self.toolbar, 0, 0, 1, 2)
+        # sidebar at row 1 column 0
+        self.sidebar_container = QWidget()
+        self.sidebar_container.setFixedWidth(180)
+        sidebar = QVBoxLayout(self.sidebar_container)
+        sidebar.setContentsMargins(0, 0, 0, 0)
+        # layers
+        self.layer_group = QGroupBox('Layers')
+        self.layer_group.setToolTip('Layer Inhibit\nUnchecked layers will not be sent to G-code or the preview')
+        self.layer_layout = QVBoxLayout(self.layer_group)
+        self.layer_layout.setContentsMargins(0, 0, 0, 0)
+        self.layer_layout.setSpacing(12)
+        sidebar.addWidget(self.layer_group)
+        # spacer
+        sidebar_spacer1 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar.addItem(sidebar_spacer1)
+        # view
+        view_group = QGroupBox('View')
+        view_group.setToolTip('View Inhibit\nUnchecked paths are only hidden in the preview')
+        view_layout = QVBoxLayout(view_group)
+        view_layout.setContentsMargins(0, 0, 0, 0)
+        view_layout.setSpacing(12)
+        self.show_rapids = QCheckBox(' Rapid Segments')
+        self.show_rapids.setChecked(True)
+        self.show_rapids.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_rapids.setToolTip('Hide rapid paths')
+        view_layout.addWidget(self.show_rapids)
+        self.show_lead_ins = QCheckBox(' Lead-in Segments')
+        self.show_lead_ins.setChecked(True)
+        self.show_lead_ins.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_lead_ins.setToolTip('Hide lead_in paths')
+        view_layout.addWidget(self.show_lead_ins)
+        self.show_feeds = QCheckBox(' Feed Segments')
+        self.show_feeds.setChecked(True)
+        self.show_feeds.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_feeds.setToolTip('Hide feeds paths')
+        view_layout.addWidget(self.show_feeds)
+        self.show_shapes = QCheckBox(' Shapes')
+        self.show_shapes.setChecked(True)
+        self.show_shapes.stateChanged.connect(self.hide_paths_by_tag)
+        self.show_shapes.setToolTip('Hide original shapes paths')
+        view_layout.addWidget(self.show_shapes)
+        sidebar.addWidget(view_group)
+        # spacer
+        sidebar_spacer2 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar.addItem(sidebar_spacer2)
+        # materials
+        material_group = QGroupBox('Material')
+        material_layout = QGridLayout(material_group)
+        material_layout.setContentsMargins(0, 0, 0, 0)
+        material_layout.setSpacing(4)
+        kerf_width_L = QLabel('Kerf Width')
+        kerf_width_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_layout.addWidget(kerf_width_L, 0, 0)
+        self.kerf_width = QDoubleSpinBox()
+        self.kerf_width.setRange(0, 5)
+        self.kerf_width.valueChanged.connect(self.kerf_width_changed)
+        material_layout.addWidget(self.kerf_width, 0, 1)
+        cut_speed_L = QLabel('CutSpeed')
+        cut_speed_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_layout.addWidget(cut_speed_L, 1, 0)
+        self.cut_speed = QDoubleSpinBox()
+        self.cut_speed.setRange(0, 10000)
+        material_layout.addWidget(self.cut_speed, 1, 1)
+        cut_height_L = QLabel('Cut Height')
+        cut_height_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_layout.addWidget(cut_height_L, 2, 0)
+        self.cut_height = QDoubleSpinBox()
+        self.cut_height.setRange(0, 10)
+        material_layout.addWidget(self.cut_height, 2, 1)
+        pierce_height_L = QLabel('Pierce Height')
+        pierce_height_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_layout.addWidget(pierce_height_L, 3, 0)
+        self.pierce_height = QDoubleSpinBox()
+        self.pierce_height.setRange(0, 10)
+        material_layout.addWidget(self.pierce_height, 3, 1)
+        pierce_delay_L = QLabel('Pierce Delay')
+        pierce_delay_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_layout.addWidget(pierce_delay_L, 4, 0)
+        self.pierce_delay = QDoubleSpinBox()
+        self.pierce_delay.setRange(0, 10)
+        material_layout.addWidget(self.pierce_delay, 4, 1)
+        sidebar.addWidget(material_group)
+        layout.addWidget(self.sidebar_container, 1, 0)
+        # statusbar at row 2 for material and status
+        statusbar_container = QWidget()
+        statusbar_container.setFixedHeight(24)
+        statusbar = QHBoxLayout(statusbar_container)
+        statusbar.setContentsMargins(0, 0, 0, 0)
+        statusbar.setSpacing(8)
+        material_L = QLabel('Material')
+        material_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        material_L.setFixedWidth(84)
+        statusbar.addWidget(material_L)
+        self.material_select = QComboBox()
+        self.material_select.setFixedWidth(200)
+        self.material_select.activated.connect(self.material_selected)
+        statusbar.addWidget(self.material_select)
+        statusbar_spacer = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        statusbar.addItem(statusbar_spacer)
+        self.status = QLabel('')
+        self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        statusbar.addWidget(self.status)
+        statusbar.addSpacing(8)
+        layout.addWidget(statusbar_container, 2, 0, 1, 2)
+        # set a default material
+        if self.D2P.units == 'imperial':
+            self.kerf_width.setValue(0.04)
+            self.cut_speed.setValue(250)
+            self.cut_height.setValue(0.04)
+            self.pierce_height.setValue(0.12)
+        else:
+            self.kerf_width.setValue(1)
+            self.cut_speed.setValue(1000)
+            self.cut_height.setValue(1)
+            self.pierce_height.setValue(3)
+        self.pierce_delay.setValue(1)
+        self.material_select.addItem('1: Default')
