@@ -105,3 +105,14 @@ if hasattr(self.w, 'main_tab_widget'):
         export_btn.clicked.disconnect()
         export_btn.clicked.connect(export_gcode)
         export_btn.setToolTip('Export Gcode file and open in LinuxCNC')
+
+        self.dxf_gui.setStyleSheet("""
+                QGroupBox {
+                    border: 0px;
+                    margin-top: 20px;
+                    font-weight: bold;
+                }
+                QGroupBox::title {
+                    padding-top: -36px;
+                }
+            """)

@@ -255,7 +255,6 @@ class DXFGUI(QFrame):
         self.cross_marker_color = '#ff0000'
         self.icon_color = icon_color
         self.menu_width = 120
-        self.canvas.setStyleSheet(f'background-color: f"{self.canvas_color}"')
         self.D2P = dxf2plasmac.DXF2Plasmac(units)
         self._setup_ui()
 
