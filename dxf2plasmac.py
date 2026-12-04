@@ -360,8 +360,9 @@ class DXF2Plasmac:
         for layer in self.layers:
             points[layer] = {}
             for n in self.sequences[layer]['cut']:
-                points[layer][n], last_cut, warning_in = self._path_to_points(cut, self.paths[layer][n], layer, n, last_cut, reset)
-                self.warning.extend(warning_in)
+                points[layer][n], last_cut, warning, error = self._path_to_points(cut, self.paths[layer][n], layer, n, last_cut, reset)
+                self.warning.extend(warning)
+                self.error = error
         if cut:
             self.cut_points = points
         else:
@@ -374,6 +375,7 @@ class DXF2Plasmac:
         l_angle = self.sequences[layer]['lead-in'][path_num]['angle']
         arc_lead = self.sequences[layer]['lead-in'][path_num]['type'] == 'arc'
         points_dict = {}
+        error = ''
         warning = []
         # circles
         if isinstance(path, dict):
@@ -453,8 +455,12 @@ class DXF2Plasmac:
                     return None
                 # cater for Polygon or MultPolygon if shape squeezed enough to break into parts
                 polys = [offset_poly] if isinstance(offset_poly, Polygon) else list(offset_poly.geoms)# type: ignore
-                for p in polys:
-                    vertices = list(p.exterior.coords)
+                # check if kerf width too large
+                if len(polys) > 1:
+                    error = 'Shape has been cropped,\n\nTry a smaller kerf width'
+                # use only the largest result
+                largest = max(polys, key=lambda p: p.area)
+                vertices = list(largest.exterior.coords)
             # set counter clockwise and internal as the default
             if not external_cut:
                 vertices.reverse()
@@ -580,7 +586,9 @@ class DXF2Plasmac:
         last_cut = points_dict[len(points_dict)-1]['end']
         last_cut = (last_cut[0],
                             last_cut[1])
-        return points_dict, last_cut, warning
+        if error:
+            warning = []
+        return points_dict, last_cut, warning, error
 
 
 # gcode stuff #################################################################
