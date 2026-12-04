@@ -41,7 +41,21 @@ class DXF2Plasmac:
         self.gap_tolerance = 0.01
         self.lead_angle = 45
         self.precision = 2
-        self.small_hole = 32.0
+        self.small_hole_dia = 32.0
+        self.small_hole_speed = 60
+        unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'
+        blend = 0.004 if self.units == 'imperial' else 0.1
+        self.pre_amble = (
+            f'{unit}\n'
+            'G40 ; cancel cutter compensation\n'
+            'G49 ; cancel tool compensation\n'
+            f'G64 P{blend} ; path blending tolerance\n'
+            'G80 ; cancel canned cycle\n'
+            'G90 ; absolute positioning\n'
+            'G92.1 ; cancel G92 offsets\n'
+            'G94 ; feed rate = units per minute\n'
+            'G97 ; spindle mode = rpm')
+        self.post_amble = self.pre_amble
         self.doc = ''
         self.error = ''
         self.warning = []
@@ -381,7 +395,7 @@ class DXF2Plasmac:
                 xs = xc + r * math.cos(math.radians(ang))
                 ys = yc + r * math.sin(math.radians(ang))
                 # small internal hole
-                if r < self.small_hole / 2 and not external_cut:
+                if r < self.small_hole_dia / 2 and not external_cut:
                     # leadin start
                     xl = xs - ll * math.cos(math.radians(ang))
                     yl = ys - ll * math.sin(math.radians(ang))
@@ -573,8 +587,6 @@ class DXF2Plasmac:
     def write_gcode(self, gcode_file: str):
         self.error = ''
         self.warning = []
-        unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'
-        blend = 0.004 if self.units == 'imperial' else 0.1
         nu = self.material['nu']
         na = self.material['na']
         ph = self.material['ph']
@@ -582,26 +594,21 @@ class DXF2Plasmac:
         ch = self.material['ch']
         fr = self.material['fr']
         kw = self.material['kw']
-        amble = (f'{unit}\n'
-                    'G40 ; cancel cutter compensation\n'
-                    'G49 ; cancel tool compensation\n'
-                    f'G64 P{blend} ; path blending tolerance\n'
-                    'G80 ; cancel canned cycle\n'
-                    'G90 ; absolute positioning\n'
-                    'G92.1 ; cancel G92 offsets\n'
-                    'G94 ; feed rate = units per minute\n'
-                    'G97 ; spindle mode = rpm')
         gcode =     [f'; {Path(gcode_file).name} by dxf2plasmac']
         gcode.append(f'; {str(datetime.now()).rsplit(":", 1)[0]}')
         gcode.append('')
         gcode.append('; configure a temporary material')
         gcode.append(f'(o=0, nu={nu}, na={na}, ph={ph}, pd={pd}, ch={ch}, fr={fr}, kw={kw})')
         gcode.append('')
-        gcode.append('#<h_velocity> = 60 ; small hole velocity = 60%')
-        gcode.append(f'#<h_diameter> = {self.small_hole} ; small hole diameter')
+        gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
+        gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
         gcode.append('#<holes> = 1 ; reduce velocity  for small holes')
         gcode.append('')
-        gcode.append(f'{amble}')
+        if '\\n' in self.pre_amble:
+            code = self.pre_amble.split('\\n')
+            gcode.extend(code)
+        else:
+            gcode.append(f'{self.pre_amble}')
         gcode.append('')
         gcode.append('F#<_hal[plasmac.cut-feed-rate]> ; set feed rate')
         for layer in self.layers:
@@ -609,7 +616,16 @@ class DXF2Plasmac:
                 for n, point in enumerate(self.sequences[layer]['cut']):
                     gcode.append(f'\n;layer {layer}, cut #{n + 1}')
                     gcode.extend(self._gcode_from_points(self.cut_points[layer][point], layer, point))
-        gcode.append(f'\n{amble}\nM30')
+        gcode.append('')
+        if '\\n' in self.post_amble:
+            code = self.post_amble.split('\\n')
+            gcode.extend(code)
+        else:
+            gcode.append(f'{self.post_amble}')
+        gcode.append('')
+        gcode.append('#<holes> = 0 ; disable hole sensings')
+        gcode.append('')
+        gcode.append('M30')
         try:
             with open(gcode_file, 'w') as f:
                 _ = f.write('\n'.join(gcode))
