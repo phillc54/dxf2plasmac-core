@@ -757,7 +757,7 @@ class DXFGUI(QFrame):
         # toolbar at row 0
         self.toolbar = QHBoxLayout()
         self.toolbar.setContentsMargins(0, 0, 0, 0)
-        icon_size = 32
+        icon_size = 48
         pan_step = 50  # pixels per click
         spacing = 24
         # file
