@@ -353,7 +353,6 @@ class DXFGUI(QFrame):
         message = ('A basic converter from DXF to QtPlasmaC G-code'
                    '\n'
                    '\nPortions of this software utilize the following:'
-                   '\nLucide Icons <https://lucide.dev>'
                    '\nezdxf library. <https://github.com/mozman/ezdxf>'
                    '\nshapely library <https://github.com/shapely/shapely>'
                    '\n'

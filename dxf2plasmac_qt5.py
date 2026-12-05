@@ -340,7 +340,6 @@ class DXFGUI(QFrame):
         message = ('A basic converter from DXF to QtPlasmaC G-code'
                    '\n'
                    '\nPortions of this software utilize the following:'
-                   '\nLucide Icons <https://lucide.dev>'
                    '\nezdxf library. <https://github.com/mozman/ezdxf>'
                    '\nshapely library <https://github.com/shapely/shapely>'
                    '\n'
@@ -757,7 +756,7 @@ class DXFGUI(QFrame):
         # toolbar at row 0
         self.toolbar = QHBoxLayout()
         self.toolbar.setContentsMargins(0, 0, 0, 0)
-        icon_size = 32
+        icon_size = 48
         pan_step = 50  # pixels per click
         spacing = 24
         # file
