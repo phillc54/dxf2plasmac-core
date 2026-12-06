@@ -8,8 +8,10 @@ from typing import cast
 from ezdxf import bbox, edgeminer, edgesmith, transform
 from ezdxf.addons import text2path
 from ezdxf.addons.mtxpl import MTextExplode
+from ezdxf.entities.attrib import Attrib
 from ezdxf.entities.lwpolyline import LWPolyline
 from ezdxf.entities.polyline import Polyline
+from ezdxf.entities.text import Text
 from ezdxf.filemanagement import readfile
 from ezdxf.groupby import groupby
 from ezdxf.lldxf.const import DXFError, DXFStructureError
@@ -43,6 +45,7 @@ class DXF2Plasmac:
         self.precision = 2
         self.small_hole_dia = 32.0
         self.small_hole_speed = 60
+        self.spot_diameter = 0
         unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'
         blend = 0.004 if self.units == 'imperial' else 0.1
         self.pre_amble = (
@@ -162,6 +165,7 @@ class DXF2Plasmac:
                     'valid': True,
                 }
         self._set_external_paths()
+        self._set_spotting_paths()
 
     def _dxf_to_paths(self):
         ''' scale geometry, centre at origin, and chain entities into paths '''
@@ -204,7 +208,8 @@ class DXF2Plasmac:
         # convert TEXT into virtual LWPOLYLINES
         virtual_polylines = []
         for text in msp.query("TEXT"):
-            virtual_polylines.extend(text2path.virtual_entities(text, kind=text2path.Kind.LWPOLYLINES))
+            if isinstance(text, (Text, Attrib)):
+                virtual_polylines.extend(text2path.virtual_entities(text, kind=text2path.Kind.LWPOLYLINES))
         # explode closed virtual LWPOLYLINES into virtual LINE and ARC
         primitives = ichain.from_iterable(
             lwpoly.virtual_entities() for lwpoly in virtual_polylines
@@ -313,6 +318,15 @@ class DXF2Plasmac:
                 self.sequences[layer]['cut'].append(cut)
                 self.sequences[layer]['external'][cut] = True
 
+    def _set_spotting_paths(self):
+        for layer in self.layers:
+            first_cut = 0
+            for key, path in self.paths[layer].items():
+                # only process circles
+                if isinstance(path, dict) and path['r'] < self.spot_diameter / 2:
+                        self.sequences[layer]['cut'].remove(key)
+                        self.sequences[layer]['cut'].insert(first_cut, key)
+                        first_cut += 1
 
 # changes #####################################################################
     def toggle_side(self, layer, cut):
@@ -384,7 +398,7 @@ class DXF2Plasmac:
             yc = path['cp'][1]
             # cut path
             if cut:
-                    # base angle for lead-ins
+                # base angle for lead-ins
                 ang = self.sequences[layer]['start'][path_num]
                 # set radius to cut path rather than shape
                 r = path['r'] + offset
@@ -396,8 +410,15 @@ class DXF2Plasmac:
                 # circle start point
                 xs = xc + r * math.cos(math.radians(ang))
                 ys = yc + r * math.sin(math.radians(ang))
+                # spot this hole rather than cut
+                if r < self.spot_diameter / 2 and not external_cut:
+                    r = 0.002 if self.units == 'impreial' else 0.5
+                    points_dict[0] = {'seg': 0, 'start': last_cut, 'end': (xc, yc)}
+                    points_dict[1] = {'seg': 1, 'start': (xc, yc), 'end': (xc, yc)}
+                    points_dict[2] = {'seg': 2, 'start': (xc, yc), 'end': (xc, yc), 'cp': (xc, yc), 'r': r, 'g': 0}
+                    self.sequences[layer]['lead-in'][path_num]['type'] = 'line'
                 # small internal hole
-                if r < self.small_hole_dia / 2 and not external_cut:
+                elif r < self.small_hole_dia / 2 and not external_cut:
                     # leadin start
                     xl = xs - ll * math.cos(math.radians(ang))
                     yl = ys - ll * math.sin(math.radians(ang))
@@ -568,6 +589,7 @@ class DXF2Plasmac:
                     s_list.append(len(s_list))
                 else:
                     segments[0] = [last_cut, (segments[2][0][0], segments[2][0][1])]
+                    self.sequences[layer]['start'][path_num] = idx
             # add line points to the points dict
             lst = s_list if cut else seg_list
             for n, s in enumerate(lst):
@@ -590,7 +612,6 @@ class DXF2Plasmac:
             warning = []
         return points_dict, last_cut, warning, error
 
-
 # gcode stuff #################################################################
     def write_gcode(self, gcode_file: str):
         self.error = ''
@@ -602,37 +623,33 @@ class DXF2Plasmac:
         ch = self.material['ch']
         fr = self.material['fr']
         kw = self.material['kw']
-        gcode =     [f'; {Path(gcode_file).name} by dxf2plasmac']
-        gcode.append(f'; {str(datetime.now()).rsplit(":", 1)[0]}')
-        gcode.append('')
-        gcode.append('; configure a temporary material')
-        gcode.append(f'(o=0, nu={nu}, na={na}, ph={ph}, pd={pd}, ch={ch}, fr={fr}, kw={kw})')
-        gcode.append('')
-        gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
-        gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
-        gcode.append('#<holes> = 1 ; reduce velocity  for small holes')
-        gcode.append('')
+        spot_code, cut_code = self._gcode_from_points()
+        gcode = [f'; {Path(gcode_file).name} by dxf2plasmac']
+        gcode.append(f'; {str(datetime.now()).rsplit(":", 1)[0]}\n')
         if '\\n' in self.pre_amble:
             code = self.pre_amble.split('\\n')
             gcode.extend(code)
         else:
             gcode.append(f'{self.pre_amble}')
         gcode.append('')
-        gcode.append('F#<_hal[plasmac.cut-feed-rate]> ; set feed rate')
-        for layer in self.layers:
-            if layer not in self.ignored:
-                for n, point in enumerate(self.sequences[layer]['cut']):
-                    gcode.append(f'\n;layer {layer}, cut #{n + 1}')
-                    gcode.extend(self._gcode_from_points(self.cut_points[layer][point], layer, point))
-        gcode.append('')
+        if spot_code:
+            gcode.append('F99999 ; fast motion for spotting\n')
+            gcode.extend(spot_code)
+        if cut_code:
+            gcode.append('; configure a temporary material')
+            gcode.append(f'(o=0, nu={nu}, na={na}, ph={ph}, pd={pd}, ch={ch}, fr={fr}, kw={kw})\n')
+            gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
+            gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
+            gcode.append('#<holes> = 1 ; reduce velocity  for small holes\n')
+            gcode.append('F#<_hal[plasmac.cut-feed-rate]> ; set feed rate\n')
+            gcode.extend(cut_code)
         if '\\n' in self.post_amble:
             code = self.post_amble.split('\\n')
             gcode.extend(code)
         else:
             gcode.append(f'{self.post_amble}')
         gcode.append('')
-        gcode.append('#<holes> = 0 ; disable hole sensings')
-        gcode.append('')
+        gcode.append('#<holes> = 0 ; disable hole sensing\n')
         gcode.append('M30')
         try:
             with open(gcode_file, 'w') as f:
@@ -640,41 +657,63 @@ class DXF2Plasmac:
         except Exception as e:
             self.error = f'{type(e).__name__} writing gcode file {Path(gcode_file).name} \n{e}'
 
-    def _gcode_from_points(self, points, layer, point):
-        code = []
-        # make a segment list in cut order, circles are three segments only
-        raw = [p for p in points]
-        if len(raw) > 3:
-            s1 = raw[:2] # first two are rapid and lead-in
-            s2 = raw[self.sequences[layer]['start'][point]:-1] # from cut start to second last point
-            s3 = raw[2:self.sequences[layer]['start'][point]] # from beginning to cut start
-            s4 = [raw[-1]] # last point
-            segments = s1 + s2 + s3 + s4
-        else:
-            segments = raw
-        # iterate through the segments
-        for s in segments:
-            if 'start' not in points[s]:
-                continue
-            # circles
-            if 'cp' in points[s]:
-                i = points[s]['cp'][0] - points[s]['start'][0]
-                j = points[s]['cp'][1] - points[s]['start'][1]
-                code.append(f'G0{points[s]["g"]}' +
-                            f' X{points[s]["end"][0]:.{self.precision}f}' +
-                            f' Y{points[s]["end"][1]:.{self.precision}f}' +
-                            f' I{i:.{self.precision}f}' +
-                            f' J{j:.{self.precision}f}')
-            # lines
-            else:
-                cmd = 'G00' if s == 0 else 'G01'
-                code.append(f'{cmd}' +
-                            f' X{points[s]["end"][0]:.{self.precision}f}' +
-                            f' Y{points[s]["end"][1]:.{self.precision}f}')
-            if s == 0:
-                code.append('M03')
-        code.append('M05')
-        return code
+    def _gcode_from_points(self):
+        spot_code = []
+        cut_code = []
+        for layer in self.layers:
+            if layer not in self.ignored:
+                for index, cut in enumerate(self.sequences[layer]['cut']):
+                    points = self.cut_points[layer][cut]
+                    spotting = ('cp' in points[2] and
+                                points[2]['start'] ==
+                                points[2]['end'] ==
+                                points[2]['cp'])
+                    code = [f';layer {layer}, cut #{index + 1}']
+                    raw = [p for p in points]
+                    if len(raw) > 3:
+                        s1 = raw[:2] # first two are rapid and lead-in
+                        s2 = raw[self.sequences[layer]['start'][cut]:-1] # from cut start to second last point
+                        s3 = raw[2:self.sequences[layer]['start'][cut]] # from beginning to cut start
+                        s4 = [raw[-1]] # last point
+                        segments = s1 + s2 + s3 + s4
+                    else:
+                        segments = raw
+                    # iterate through the segments
+                    for s in segments:
+                        if 'start' not in points[s]:
+                            continue
+                        # circles
+                        if 'cp' in points[s]:
+                            if spotting:
+                                code.append('G91 ; relative distance mode')
+                                code.append('G01 X0.000001')
+                                code.append('G90 ; absolute distance mode')
+                            else:
+                                i = points[s]['cp'][0] - points[s]['start'][0]
+                                j = points[s]['cp'][1] - points[s]['start'][1]
+                                code.append(f'G0{points[s]["g"]}' +
+                                            f' X{points[s]["end"][0]:.{self.precision}f}' +
+                                            f' Y{points[s]["end"][1]:.{self.precision}f}' +
+                                            f' I{i:.{self.precision}f}' +
+                                            f' J{j:.{self.precision}f}')
+                        # lines
+                        elif s == 0 or not spotting:
+                            cmd = 'G00' if s == 0 else 'G01'
+                            code.append(f'{cmd}' +
+                                        f' X{points[s]["end"][0]:.{self.precision}f}' +
+                                        f' Y{points[s]["end"][1]:.{self.precision}f}')
+                        if s == 0:
+                            if spotting:
+                                code.append('M03 $2 S1 ; start spot')
+                            else:
+                                code.append('M03 $0 S1 ; start torch')
+                    if spotting:
+                        code.append('M05 $2 ; stop spot\n')
+                        spot_code.extend(code)
+                    else:
+                        code.append('M05 $0 ; stop torch\n')
+                        cut_code.extend(code)
+        return spot_code, cut_code
 
 # material handling ###########################################################
     def load_materials(self, file):
