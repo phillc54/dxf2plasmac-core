@@ -360,6 +360,7 @@ class DXFGUI(QFrame):
         ''' plot the job '''
         QApplication.setOverrideCursor(Qt.BusyCursor)
         self.plot(self.D2P.shape_points, 'shape', True)
+        self.plot(self.D2P.spot_points, 'spot', False)
         self.plot(self.D2P.cut_points, 'cut', False)
         if self.new_file:
             self.canvas.zoom_all()
@@ -395,21 +396,22 @@ class DXFGUI(QFrame):
             self.scene.addItem(outer)
         # iterate through layers
         for layer in self.D2P.layers:
-            # iterate through paths in cut sequence
-            for seq, cut in enumerate(self.D2P.sequences[layer]['cut']):
-                spotting = ('cp' in points[layer][cut][2] and
-                            points[layer][cut][2]['start'] ==
-                            points[layer][cut][2]['end'] ==
-                            points[layer][cut][2]['cp'])
-                 # shape was too small to offset
-                if not points[layer][cut]:
+            # get appropriate cut sequence
+            if mode == 'spot':
+                paths = self.D2P.sequences[layer]['spot']
+            elif mode == 'cut':
+                paths = self.D2P.sequences[layer]['cut']
+            else:
+                paths = self.D2P.sequences[layer]['spot'] + self.D2P.sequences[layer]['cut']
+            # iterate through paths
+            for seq, cut in enumerate(paths):
+                if not points or not points[layer][cut]:
                     continue
                 # iterate through segments
                 for segment in points[layer][cut]:
                     line = points[layer][cut][segment]
                     if 'start' not in line:
                         continue
-                    # get x and y, invert y
                     x1 = line['start'][0]
                     y1 = line['start'][1] * -1
                     x2 = line['end'][0]
@@ -419,14 +421,15 @@ class DXFGUI(QFrame):
                              QColor(self.leadin_color) if segment == 1 else
                              QColor(self.cut_color_external) if self.D2P.sequences[layer]['external'][cut] else
                              QColor(self.invalid_color) if not self.D2P.sequences[layer]['lead-in'][cut]['valid'] else
-                             QColor(self.spot_color) if spotting else
+                             QColor(self.spot_color) if mode == 'spot' else
                              QColor(self.cut_color_internal)
                     )
                     seg_type = ('rapid' if segment == 0 else
                                 'lead-in' if segment == 1 else
-                                'spot' if mode == 'cut' and spotting else
+                                'spot' if mode == 'spot' else
                                 'feed' if mode == 'cut' else
-                                'shape')
+                                'shape'
+                    )
                     pen = QPen(color, 2)
                     pen.setCosmetic(True)
                     # rapid segment
@@ -467,13 +470,13 @@ class DXFGUI(QFrame):
                         path = QPainterPath()
                         path.moveTo(x1, y1)
                         path.lineTo(x2, y2)
-                    # segment 0 (rapid) is not modifiable therefore selectable
+                    # segment 0 (rapid) is not modifiable therefore not selectable
                     if segment == 0:
                         item = self.scene.addPath(path, pen)
                     else:
-                        item = OutlineCutPath(self, path, self.cross_marker) if mode == 'cut' else OutlinePath(path)
+                        item = OutlinePath(path) if mode == 'shape' else OutlineCutPath(self, path, self.cross_marker)
                         # use brush without pen when spotting
-                        if mode == 'cut' and segment > 1 and spotting:
+                        if mode == 'spot':
                             item.setBrush(QBrush(QColor(color), Qt.SolidPattern))
                             item.setPen(QPen(Qt.NoPen))
                         # use pen for everything else
@@ -483,7 +486,7 @@ class DXFGUI(QFrame):
                             item.setFlag(QGraphicsItem.ItemIsSelectable, True)
                         self.scene.addItem(item)
                     # tag all segments
-                    item.setData(TAG_LAYER, layer)#f' {layer}')
+                    item.setData(TAG_LAYER, layer)
                     item.setData(TAG_MODE, mode)
                     item.setData(TAG_SEQUENCE, str(seq))
                     item.setData(TAG_SEGMENT, str(line['seg']))
