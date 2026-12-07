@@ -617,9 +617,10 @@ class DXF2Plasmac:
             for n, s in enumerate(lst):
                 if segments[s]:
                     points_dict[n] = {
-                            'seg': s,
-                            'start': (segments[s][0][0], segments[s][0][1]),
-                            'end': (segments[s][1][0], segments[s][1][1])}
+                        'seg': s,
+                        'start': (segments[s][0][0], segments[s][0][1]),
+                        'end': (segments[s][1][0], segments[s][1][1])
+                    }
                     if mode == 'cut' and s == 1 and arc_lead:
                         points_dict[n]['cp'] = (lxc, lyc)
                         points_dict[n]['r'] = lr
@@ -684,33 +685,20 @@ class DXF2Plasmac:
         cut_code = []
         for layer in self.layers:
             if layer not in self.ignored:
-
                 for index, cut in enumerate(self.sequences[layer]['spot']):
                     points = self.spot_points[layer][cut]
-                    code = [f'; layer:{layer}, spot:{index + 1}']
-
-                    code.append('G00' +
-                                f' X{points[0]["end"][0]:.{self.precision}f}' +
-                                f' Y{points[0]["end"][1]:.{self.precision}f}' +
-                                ' ; rapid to start'
+                    spot_code.append(f'; layer:{layer}, spot:{index + 1}')
+                    spot_code.append('G00' +
+                        f' X{points[0]["end"][0]:.{self.precision}f}' +
+                        f' Y{points[0]["end"][1]:.{self.precision}f}' +
+                        ' ; rapid to start'
                     )
-                    code.append('M03 $2 S1 ; start spot')
-                    # code.append('G91 ; relative distance mode')
-                    # code.append('G01 X0.000001 ; tiny move')
-                    code.append(f'G01 X{points[0]["end"][0] + 0.000001} ; tiny move')
-                    # code.append('G90 ; absolute distance mode')
-                    code.append('M05 $2 ; stop spot\n')
-                    spot_code.extend(code)
-
-
-
+                    spot_code.append('M03 $2 S1 ; start spot')
+                    spot_code.append(f'G01 X{points[0]["end"][0] + 0.000001} ; tiny move')
+                    spot_code.append('M05 $2 ; stop spot\n')
                 for index, cut in enumerate(self.sequences[layer]['cut']):
                     points = self.cut_points[layer][cut]
-                    spotting = ('cp' in points[2] and
-                                points[2]['start'] ==
-                                points[2]['end'] ==
-                                points[2]['cp'])
-                    code = [f'; layer:{layer}, cut:{index + 1}']
+                    cut_code.append(f'; layer:{layer}, cut:{index + 1}')
                     raw = [p for p in points]
                     if len(raw) > 3:
                         s1 = raw[:2] # first two are rapid and lead-in
@@ -726,35 +714,26 @@ class DXF2Plasmac:
                             continue
                         # circles
                         if 'cp' in points[s]:
-                            if spotting:
-                                code.append('G91 ; relative distance mode')
-                                code.append('G01 X0.000001')
-                                code.append('G90 ; absolute distance mode')
-                            else:
-                                i = points[s]['cp'][0] - points[s]['start'][0]
-                                j = points[s]['cp'][1] - points[s]['start'][1]
-                                code.append(f'G0{points[s]["g"]}' +
-                                            f' X{points[s]["end"][0]:.{self.precision}f}' +
-                                            f' Y{points[s]["end"][1]:.{self.precision}f}' +
-                                            f' I{i:.{self.precision}f}' +
-                                            f' J{j:.{self.precision}f}')
+                            i = points[s]['cp'][0] - points[s]['start'][0]
+                            j = points[s]['cp'][1] - points[s]['start'][1]
+                            cut_code.append(f'G0{points[s]["g"]}' +
+                                f' X{points[s]["end"][0]:.{self.precision}f}' +
+                                f' Y{points[s]["end"][1]:.{self.precision}f}' +
+                                f' I{i:.{self.precision}f}' +
+                                f' J{j:.{self.precision}f}'
+                            )
                         # lines
-                        elif s == 0 or not spotting:
+                        else:
                             cmd = 'G00' if s == 0 else 'G01'
-                            code.append(f'{cmd}' +
-                                        f' X{points[s]["end"][0]:.{self.precision}f}' +
-                                        f' Y{points[s]["end"][1]:.{self.precision}f}')
+                            post = ' ; rapid to start' if s == 0 else ''
+                            cut_code.append(f'{cmd}' +
+                                f' X{points[s]["end"][0]:.{self.precision}f}' +
+                                f' Y{points[s]["end"][1]:.{self.precision}f}' +
+                                f'{post}'
+                            )
                         if s == 0:
-                            if spotting:
-                                code.append('M03 $2 S1 ; start spot')
-                            else:
-                                code.append('M03 $0 S1 ; start torch')
-                    if spotting:
-                        code.append('M05 $2 ; stop spot\n')
-                        spot_code.extend(code)
-                    else:
-                        code.append('M05 $0 ; stop torch\n')
-                        cut_code.extend(code)
+                            cut_code.append('M03 $0 S1 ; start torch')
+                    cut_code.append('M05 $0 ; stop torch\n')
         return spot_code, cut_code
 
 # material handling ###########################################################

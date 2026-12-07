@@ -1008,3 +1008,12 @@ class DXFGUI(QFrame):
             self.pierce_height.setValue(3)
         self.pierce_delay.setValue(1)
         self.material_select.addItem('1: Default')
+
+        self.D2P.material['nu'] = '1'
+        self.D2P.material['na'] = 'Default'
+        self.D2P.material['ph'] = self.pierce_height.value()
+        self.D2P.material['pd'] = self.pierce_delay.value()
+        self.D2P.material['ch'] = self.cut_height.value()
+        self.D2P.material['fr'] = self.cut_speed.value()
+        self.D2P.material['kw'] = self.kerf_width.value()
+        self.D2P.kerf = float(self.kerf_width.value())
