@@ -3,7 +3,6 @@ import pickle
 from datetime import datetime
 from itertools import chain as ichain
 from pathlib import Path
-from syslog import LOG_LOCAL6
 from typing import cast
 
 from ezdxf import bbox, edgeminer, edgesmith, transform
