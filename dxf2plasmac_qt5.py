@@ -6,6 +6,7 @@ from pathlib import Path
 from PyQt5.QtCore import (
     QPointF,
     QRectF,
+    QSettings,
     QSize,
     Qt,
     QTimer,
@@ -28,7 +29,6 @@ from PyQt5.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFrame,
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPathItem,
@@ -43,6 +43,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QSpacerItem,
+    QStackedWidget,
     QStyle,
     QStyleOptionGraphicsItem,
     QToolButton,
@@ -220,14 +221,16 @@ class OutlineCutPath(OutlinePath):
             super().hoverLeaveEvent(event)
 
 
-class DXFGUI(QFrame):
+class DXFGUI(QStackedWidget):
     def __init__(self, units='metric', icon_color='#000000'):
         super().__init__()
+        self.initialized = False
+        self.settings = QSettings('QtPlasmaC', 'dxf2plasmac')
         self.scene = QGraphicsScene(-5000, -5000, 10000, 10000)
         self.scene.selectionChanged.connect(self.item_selection_changed)
         self.canvas = Canvas(self.scene)
         self.icon_path = get_asset_path(os.path.join('assets', 'icons'))
-        self.current_path = ''
+        self.current_path = self.settings.value('current-path', '', str)
         self.new_file = ''
         self.gcode_file = ''
         self.selected_item = ''
@@ -241,10 +244,34 @@ class DXFGUI(QFrame):
         self.spot_color = '#0000dc'
         self.invalid_color  = '#ffff00'
         self.cross_marker_color = '#ff0000'
+        self.origin_marker_color = '#000000'
         self.icon_color = icon_color
         self.menu_width = 120
         self.D2P = dxf2plasmac.DXF2Plasmac(units)
         self._setup_ui()
+        self.hole_check.setChecked(self.settings.value('small-holes', False, bool))
+        self.spot_size.setValue(self.settings.value('spot-size', 0, float))
+        self.D2P.small_hole_type = 1 if self.hole_check.isChecked() else 0
+        self.D2P.spot_diameter = self.spot_size.value()
+        self.initialized = True
+
+    @override
+    def hideEvent(self, event):
+        self.settings.setValue('current-path', self.current_path)
+        self.settings.setValue('small-holes', self.hole_check.isChecked())
+        self.settings.setValue('spot-size', self.spot_size.value())
+        super().hideEvent(event)
+
+    def set_checkbuttons(self):
+        buttons = self.layer_group.findChildren(QCheckBox)
+        for button in buttons:
+            button.setChecked(True)
+        self.ignored = []
+        self.show_rapids.setChecked(True)
+        self.show_lead_ins.setChecked(True)
+        self.show_feeds.setChecked(True)
+        self.show_spots.setChecked(True)
+        self.show_shapes.setChecked(True)
 
     def import_dxf(self):
         ''' load and process a dxf file '''
@@ -255,11 +282,7 @@ class DXFGUI(QFrame):
                 directory=self.current_path)
         if file:
             QApplication.setOverrideCursor(Qt.BusyCursor)
-            self.show_rapids.setChecked(True)
-            self.show_lead_ins.setChecked(True)
-            self.show_feeds.setChecked(True)
-            self.show_spots.setChecked(True)
-            self.show_shapes.setChecked(True)
+            self.set_checkbuttons()
             self.status.setText(f'dxf file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
             self.new_file = True
@@ -285,14 +308,11 @@ class DXFGUI(QFrame):
             self.D2P.write_gcode(file)
             self.error_check()
 
-    def reload(self):
+    def reload(self, buttons=False):
         ''' reload current file or project '''
         QApplication.setOverrideCursor(Qt.BusyCursor)
-        self.show_rapids.setChecked(True)
-        self.show_lead_ins.setChecked(True)
-        self.show_feeds.setChecked(True)
-        self.show_spots.setChecked(True)
-        self.show_shapes.setChecked(True)
+        if buttons:
+            self.set_checkbuttons()
         self.D2P.reload_file()
         if self.error_check():
             return
@@ -308,11 +328,7 @@ class DXFGUI(QFrame):
                 directory=self.current_path)
         if file:
             QApplication.setOverrideCursor(Qt.BusyCursor)
-            self.show_rapids.setChecked(True)
-            self.show_lead_ins.setChecked(True)
-            self.show_feeds.setChecked(True)
-            self.show_spots.setChecked(True)
-            self.show_shapes.setChecked(True)
+            self.set_checkbuttons()
             self.status.setText(f'project file: {Path(file).name}')
             self.current_path = str(Path(file).parent)
             self.new_file = True
@@ -320,6 +336,8 @@ class DXFGUI(QFrame):
             self.D2P.open_project(file)
             if self.error_check():
                 return
+            self.hole_check.setChecked(self.D2P.small_hole_type != 0)
+            self.spot_size.setValue(self.D2P.spot_diameter)
             self.create_layer_widgets()
             post = 'in' if self.D2P.units == 'imperial' else 'mm'
             self.status.setText(f'project file: {Path(file).name}     Size: {self.D2P.size[0]}{post} x {self.D2P.size[1]}{post}')
@@ -359,6 +377,7 @@ class DXFGUI(QFrame):
     def do_plot(self):
         ''' plot the job '''
         QApplication.setOverrideCursor(Qt.BusyCursor)
+        self.last_cut = (0.0, 0.0)
         self.plot(self.D2P.shape_points, 'shape', True)
         self.plot(self.D2P.spot_points, 'spot', False)
         self.plot(self.D2P.cut_points, 'cut', False)
@@ -381,22 +400,12 @@ class DXFGUI(QFrame):
             self.scene.addItem(self.cross_marker)
         # draw origin pointers once only
         if mode == 'shape':
-            originPen = QPen(Qt.black, 2)
-            originPen.setCosmetic(True)
-            originBrush = QBrush(Qt.black)
-            for angle in [90, 270]:
-                origin = QGraphicsEllipseItem(target / -2, target / -2, target, target)
-                origin.setStartAngle(angle * 16)
-                origin.setSpanAngle(90 * 16)
-                origin.setPen(originPen)
-                origin.setBrush(originBrush)
-                self.scene.addItem(origin)
-            outer = QGraphicsEllipseItem(target / -2, target / -2, target, target)
-            outer.setPen(originPen)
-            self.scene.addItem(outer)
+            self.create_origin_marker(self.origin_marker_color, target)
         # iterate through layers
         for layer in self.D2P.layers:
-            # get appropriate cut sequence
+            # get appropriate cut sequence ignored
+            if layer in self.D2P.ignored:
+                continue
             if mode == 'spot':
                 paths = self.D2P.sequences[layer]['spot']
             elif mode == 'cut':
@@ -412,10 +421,12 @@ class DXFGUI(QFrame):
                     line = points[layer][cut][segment]
                     if 'start' not in line:
                         continue
-                    x1 = line['start'][0]
-                    y1 = line['start'][1] * -1
+                    x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_cut[0]
+                    y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_cut[1] * -1
                     x2 = line['end'][0]
                     y2 = line['end'][1] * -1
+                    if mode != 'shape':
+                        self.last_cut = (line['end'][0], line['end'][1])
                     color = (QColor(self.shape_color) if mode == 'shape' else
                              QColor(self.rapid_color) if segment == 0 else
                              QColor(self.leadin_color) if segment == 1 else
@@ -482,7 +493,7 @@ class DXFGUI(QFrame):
                         # use pen for everything else
                         else:
                             item.setPen(pen)
-                        if mode == 'cut':
+                        if mode in ['cut', 'spot']:
                             item.setFlag(QGraphicsItem.ItemIsSelectable, True)
                         self.scene.addItem(item)
                     # tag all segments
@@ -518,28 +529,48 @@ class DXFGUI(QFrame):
                 if hide_types and item.data(TAG_TYPE) in hide_types:
                     item.setVisible(False)
 
-    def toggle_layer_visibility(self, state, layer):
+    def toggle_layer(self, state, layer):
         ''' show/hide layers by name '''
-        self.hide_paths_by_tag()
         if state:
             self.D2P.ignored.remove(layer)
         else:
             self.D2P.ignored.append(layer)
+        self.do_plot()
 
     def create_cross_marker(self, color='#FF0000'):
         ''' create a marker cross '''
         size = self.D2P.size[0] / 40
         pen = QPen(QColor(color), 2)
         pen.setCosmetic(True)
-        cross_path = QPainterPath()
-        cross_path.moveTo(-size, -size)
-        cross_path.lineTo(size, size)
-        cross_path.moveTo(-size, size)
-        cross_path.lineTo(size, -size)
-        cross_item = QGraphicsPathItem(cross_path)
-        cross_item.setPen(pen)
-        cross_item.setVisible(False)
-        return cross_item
+        path = QPainterPath()
+        path.moveTo(-size, -size)
+        path.lineTo(size, size)
+        path.moveTo(-size, size)
+        path.lineTo(size, -size)
+        cross = QGraphicsPathItem(path)
+        cross.setPen(pen)
+        cross.setVisible(False)
+        return cross
+
+    def create_origin_marker(self, color='#000000', target=1.0):
+        ''' create a marker for the origin '''
+        pen = QPen(QColor(color), 2)
+        pen.setCosmetic(True)
+        path = QPainterPath()
+        path.moveTo(-target, 0)
+        path.lineTo(-target/2, 0)
+        path.moveTo(target, 0)
+        path.lineTo(target/2, 0)
+        path.moveTo(0, -target)
+        path.lineTo(0, -target/2)
+        path.moveTo(0, target)
+        path.lineTo(0, target/2)
+        cross = QGraphicsPathItem(path)
+        cross.setPen(pen)
+        self.scene.addItem(cross)
+        ring = QGraphicsEllipseItem(target/-1.5, target/-1.5, target*1.5, target*1.5)
+        ring.setPen(pen)
+        self.scene.addItem(ring)
 
     def create_layer_widgets(self):
         ''' create layer checkboxes in the sidebar '''
@@ -548,8 +579,8 @@ class DXFGUI(QFrame):
             check = QCheckBox(f' {layer}')
             if layer not in self.D2P.ignored:
                 check.setChecked(True)
-            check.stateChanged.connect(lambda s, l=layer: self.toggle_layer_visibility(s, l))
-            check.setToolTip(f'Disable layer {layer}')
+            check.stateChanged.connect(lambda s, l=layer: self.toggle_layer(s, l))
+            check.setToolTip(self.layer_tt)
             self.layer_layout.addWidget(check)
 
     def clear_layout(self, layout):
@@ -600,6 +631,16 @@ class DXFGUI(QFrame):
         except ValueError:
             pass
 
+    def hole_check_changed(self):
+        self.D2P.small_hole_type = 1 if self.hole_check.isChecked() else 0
+
+    def spot_size_changed(self):
+        if self.initialized:
+            self.D2P.change_spot_size(self.spot_size.value())
+            self.error_check()
+            # if self.D2P.loaded_file:
+            self.do_plot()
+
     def get_path_coord_from_global(self, global_pos) -> QPointF:
         ''' get pathe real coordinate from the global coordinate '''
         path = self.selected_item
@@ -608,32 +649,35 @@ class DXFGUI(QFrame):
         path_pos = path.mapFromScene(scene_pos)
         return path_pos
 
-    def cut_sequence_changed(self, cut, seq, layer):
+    def cut_sequence_changed(self, mode, cut, seq, layer):
         ''' cut sequence has been changed '''
         # add 1 here so user doesn't see cut sequence #0
-        mini = min(self.D2P.sequences[layer]['cut']) + 1
-        maxi = max(self.D2P.sequences[layer]['cut']) + 1
+        mini = 1
+        maxi = len(self.D2P.sequences[layer][mode])
         new_seq, ok = QInputDialog.getInt(self,
                 'Cut Sequence',
-                f'Select a new cut position\nfrom {mini} to {maxi}',
+                f'Select a new {mode} position\nfrom {mini} to {maxi}',
                 seq + 1,
                 mini,
                 maxi,
                 1)
         if ok and new_seq != seq + 1:
-            self.D2P.change_cut_sequence(layer, cut, new_seq)
+            self.D2P.change_cut_sequence(mode, layer, cut, new_seq)
 
     def start_segment_changed(self, layer, cut, segment, global_pos):
         ''' start segment has been changed '''
         data = self.D2P.cut_points[layer][cut][int(segment)]
-        # line
-        if 'cp' not in data:
-            self.D2P.change_start_segment(layer, cut, int(segment))
         # circle
-        else:
+        if 'cp' in data:
             pos = self.get_path_coord_from_global(global_pos)
             ang = math.atan2(-pos.y()-data['cp'][1], pos.x()-data['cp'][0])
             self.D2P.change_start_angle(layer, cut, math.degrees(ang))
+        # line
+        else:
+            last_segment = next(reversed(self.D2P.cut_points[layer][cut]))
+            if int(segment) == last_segment:
+                return
+            self.D2P.change_start_segment(layer, cut, int(segment))
 
     def lead_in_length_changed(self, cut, radius, external_cut, layer):
         ''' lead-in length has been changed '''
@@ -705,30 +749,36 @@ class DXFGUI(QFrame):
         if self.selected_item:
             seq = int(self.selected_item.data(TAG_SEQUENCE))
             layer = self.selected_item.data(TAG_LAYER)
-            cut = self.D2P.sequences[layer]['cut'][seq]
-            path = self.D2P.paths[layer][self.D2P.sequences[layer]['cut'][seq]]
+            mode = self.selected_item.data(TAG_MODE)
+            cut = self.D2P.sequences[layer][mode][seq]
+            path = self.D2P.paths[layer][self.D2P.sequences[layer][mode][seq]]
             segment = self.selected_item.data(TAG_SEGMENT)
-            external_cut = self.D2P.sequences[layer]['external'][self.D2P.sequences[layer]['cut'][seq]]
+            external_cut = self.D2P.sequences[layer]['external'][self.D2P.sequences[layer][mode][seq]]
             radius = path.get('r', None) if isinstance(path, dict) else None
             opts = []
             if segment == 0:
                 return
             title = f'Cut: #{seq + 1}'
-            opts.append('Change Cut Sequence')
-            if isinstance(path, dict) or path.is_closed:
-                opts.append('External \u2192 Internal' if self.D2P.sequences[layer]['external'][cut] else 'Internal \u2192 External')
-                opts.append('Set As Start Point')
-                if radius and radius > self.D2P.small_hole_dia / 2 or external_cut or not radius:
-                    opts.append('Line \u2192 Arc' if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line' else 'Arc \u2192 Line')
-                    if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line':
-                        opts.append('Change Lead-in Angle')
-                opts.insert(-1, 'Change Lead-in Length')
+            if mode == 'spot':
+                opts.append('Change Spot Sequence')
+            else:
+                opts.append('Change Cut Sequence')
+                if isinstance(path, dict) or path.is_closed:
+                    opts.append('External \u2192 Internal' if self.D2P.sequences[layer]['external'][cut] else 'Internal \u2192 External')
+                    opts.append('Set As Start Point')
+                    if radius and radius > self.D2P.small_hole_dia / 2 or external_cut or not radius:
+                        opts.append('Line \u2192 Arc' if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line' else 'Arc \u2192 Line')
+                        if self.D2P.sequences[layer]['lead-in'][cut]['type'] == 'line':
+                            opts.append('Change Lead-in Angle')
+                    opts.insert(-1, 'Change Lead-in Length')
             opts.append('Cancel')
             option = self.menu_popup(position, title, opts)
             valid = True
             match option:
+                case 'Change Spot Sequence':
+                    self.cut_sequence_changed(mode, cut, seq, layer)
                 case 'Change Cut Sequence':
-                    self.cut_sequence_changed(cut, seq, layer)
+                    self.cut_sequence_changed(mode,cut, seq, layer)
                 case 'Internal \u2192 External' | 'External \u2192 Internal':
                     self.D2P.toggle_side(layer, cut)
                 case 'Set As Start Point':
@@ -768,11 +818,14 @@ class DXFGUI(QFrame):
 
     def _setup_ui(self):
         ''' create the ui '''
+        main = QWidget()
+        self.addWidget(main)
         # layout
-        layout = QGridLayout(self)
+        layout = QGridLayout(main)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(2)
         # canvas at row 1 column 1
+        layout.addWidget(self.canvas, 1, 1)
         layout.addWidget(self.canvas, 1, 1)
         # toolbar at row 0
         self.toolbar = QHBoxLayout()
@@ -802,7 +855,7 @@ class DXFGUI(QFrame):
         btn_reload.setIcon(self.colorize_icon('reload.png', self.icon_color))
         btn_reload.setIconSize(QSize(icon_size, icon_size))
         btn_reload.setToolTip('Reload DXF file or project')
-        btn_reload.clicked.connect(self.reload)
+        btn_reload.clicked.connect(lambda _checked=False: self.reload(True))
         self.toolbar.addWidget(btn_reload)
         self.toolbar.addSpacing(spacing)
         # project
@@ -892,8 +945,11 @@ class DXFGUI(QFrame):
         sidebar = QVBoxLayout(self.sidebar_container)
         sidebar.setContentsMargins(0, 0, 0, 0)
         # layers
+        self.layer_tt  = 'Layer Inhibit\n'
+        self.layer_tt += 'Unchecked layers are not processed for the preview\n'
+        self.layer_tt += 'nor are they sent to the resulting G-code'
         self.layer_group = QGroupBox('Layers')
-        self.layer_group.setToolTip('Layer Inhibit\nUnchecked layers will not be sent to G-code or the preview')
+        self.layer_group.setToolTip(self.layer_tt)
         self.layer_layout = QVBoxLayout(self.layer_group)
         self.layer_layout.setContentsMargins(0, 0, 0, 0)
         self.layer_layout.setSpacing(12)
@@ -902,40 +958,66 @@ class DXFGUI(QFrame):
         sidebar_spacer1 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
         sidebar.addItem(sidebar_spacer1)
         # view
+        view_tt  = 'View Inhibit\n'
+        view_tt += 'Unchecked paths are hidden from the preview\n'
+        view_tt += 'they will be sent to the resulting G-code'
         view_group = QGroupBox('View')
-        view_group.setToolTip('View Inhibit\nUnchecked paths are only hidden in the preview')
+        view_group.setToolTip(view_tt)
         view_layout = QVBoxLayout(view_group)
         view_layout.setContentsMargins(0, 0, 0, 0)
         view_layout.setSpacing(12)
         self.show_rapids = QCheckBox(' Rapid Segments')
         self.show_rapids.setChecked(True)
         self.show_rapids.stateChanged.connect(self.hide_paths_by_tag)
-        self.show_rapids.setToolTip('Hide rapid paths')
+        self.show_rapids.setToolTip(view_tt)
         view_layout.addWidget(self.show_rapids)
         self.show_lead_ins = QCheckBox(' Lead-in Segments')
         self.show_lead_ins.setChecked(True)
         self.show_lead_ins.stateChanged.connect(self.hide_paths_by_tag)
-        self.show_lead_ins.setToolTip('Hide lead_in paths')
+        self.show_lead_ins.setToolTip(view_tt)
         view_layout.addWidget(self.show_lead_ins)
         self.show_feeds = QCheckBox(' Feed Segments')
         self.show_feeds.setChecked(True)
         self.show_feeds.stateChanged.connect(self.hide_paths_by_tag)
-        self.show_feeds.setToolTip('Hide feeds paths')
+        self.show_feeds.setToolTip(view_tt)
         view_layout.addWidget(self.show_feeds)
         self.show_spots = QCheckBox(' Spotting Segments')
         self.show_spots.setChecked(True)
         self.show_spots.stateChanged.connect(self.hide_paths_by_tag)
-        self.show_spots.setToolTip('Hide spotting paths')
+        self.show_spots.setToolTip(view_tt)
         view_layout.addWidget(self.show_spots)
         self.show_shapes = QCheckBox(' Shapes')
         self.show_shapes.setChecked(True)
         self.show_shapes.stateChanged.connect(self.hide_paths_by_tag)
-        self.show_shapes.setToolTip('Hide original shapes paths')
+        self.show_shapes.setToolTip(view_tt)
         view_layout.addWidget(self.show_shapes)
         sidebar.addWidget(view_group)
         # spacer
         sidebar_spacer2 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
         sidebar.addItem(sidebar_spacer2)
+        # holes
+        hole_group = QGroupBox('Holes')
+        hole_layout = QGridLayout(hole_group)
+        hole_layout.setContentsMargins(0, 0, 0, 0)
+        hole_layout.setSpacing(4)
+        self.hole_check = QCheckBox(' Small Holes')
+        self.hole_check.setChecked(True)
+        self.hole_check.stateChanged.connect(self.hole_check_changed)
+        self.hole_check.setToolTip('If checked small holes will cut slower')
+        hole_layout.addWidget(self.hole_check, 0, 0, 1, 2)
+        spot_size_L = QLabel('Spotting Size')
+        spot_size_L.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        spot_size_L.setToolTip('Holes smaller than this will be spotted insead of being cut')
+        hole_layout.addWidget(spot_size_L, 1, 0)
+        self.spot_size = QDoubleSpinBox()
+        self.spot_size.setRange(0, 20)
+        self.spot_size.valueChanged.connect(lambda _checked=False: self.spot_size_changed())
+        self.spot_size.setToolTip('Holes smaller than this will be spotted insead of being cut')
+        hole_layout.addWidget(self.spot_size, 1, 1)
+        sidebar.addWidget(hole_group)
+        # spacer
+        sidebar_spacer3 = QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sidebar.addItem(sidebar_spacer3)
         # materials
         material_group = QGroupBox('Material')
         material_layout = QGridLayout(material_group)
@@ -1008,7 +1090,6 @@ class DXFGUI(QFrame):
             self.pierce_height.setValue(3)
         self.pierce_delay.setValue(1)
         self.material_select.addItem('1: Default')
-
         self.D2P.material['nu'] = '1'
         self.D2P.material['na'] = 'Default'
         self.D2P.material['ph'] = self.pierce_height.value()

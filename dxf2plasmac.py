@@ -46,6 +46,7 @@ class DXF2Plasmac:
         self.precision = 2
         self.small_hole_dia = 32.0
         self.small_hole_speed = 60
+        self.small_hole_type = 0
         self.spot_diameter = 0
         unit = 'G20 ; units in inches' if self.units == 'imperial' else 'G21 ; units in millimeters'
         blend = 0.004 if self.units == 'imperial' else 0.1
@@ -78,7 +79,6 @@ class DXF2Plasmac:
         self.size = (0.0, 0.0)
         self.dxf_file = ''
         self.loaded_file = ''
-        self.ignored = []
         self.error = ''
         self.warning = []
 
@@ -109,6 +109,9 @@ class DXF2Plasmac:
         self._open_doc(file)
         if not self.error:
             self._get_paths()
+            self._set_external_paths()
+            if self.spot_diameter:
+                self._set_spotting_paths()
             self.get_points('shape')
             self.get_points('spot')
             self.get_points('cut')
@@ -118,15 +121,19 @@ class DXF2Plasmac:
         self.loaded_file = file
         try:
             with open(file, 'rb') as f:
-                self.doc = pickle.load(f)
-                self.paths = pickle.load(f)
-                self.cut_points = pickle.load(f)
-                self.spot_points = pickle.load(f)
-                self.shape_points = pickle.load(f)
-                self.sequences = pickle.load(f)
-                self.ignored = pickle.load(f)
-                self.layers = pickle.load(f)
-                self.size = pickle.load(f)
+                data = pickle.load(f)
+            self.doc = data['doc']
+            self.paths = data['paths']
+            self.shape_points = data['shape_points']
+            self.cut_points = data['cut_points']
+            self.spot_points = data['spot_points']
+            self.sequences = data['sequences']
+            self.ignored = data['ignored']
+            self.layers = data['layers']
+            self.size = data['size']
+            self.spot_diameter = data['spot_diameter']
+            self.small_hole_type = data['small_hole_type']
+            # NOTE: if we add to this in future then we need to work it so that it is backwards compatible
         except Exception as e:
             self.error = f'{type(e).__name__} opening project {Path(file).name}\n{e}'
             return
@@ -137,17 +144,23 @@ class DXF2Plasmac:
     def save_project(self, file):
         self.error = ''
         self.warning = []
+        data = {
+            'doc': self.doc,
+            'paths': self.paths,
+            'shape_points': self.shape_points,
+            'cut_points': self.cut_points,
+            'spot_points': self.spot_points,
+            'sequences': self.sequences,
+            'ignored': self.ignored,
+            'layers': self.layers,
+            'size': self.size,
+            'spot_diameter': self.spot_diameter,
+            'small_hole_type': self.small_hole_type
+            # NOTE: if we add to this in future then we need to work it so that it is backwards compatible
+        }
         try:
             with open(file, 'wb') as f:
-                pickle.dump(self.doc, f)
-                pickle.dump(self.paths, f)
-                pickle.dump(self.cut_points, f)
-                pickle.dump(self.spot_points, f)
-                pickle.dump(self.shape_points, f)
-                pickle.dump(self.sequences, f)
-                pickle.dump(self.ignored, f)
-                pickle.dump(self.layers, f)
-                pickle.dump(self.size, f)
+                pickle.dump(data, f)
         except Exception as e:
             self.error = f'{type(e).__name__} saving project {Path().name}\n{e}'
 
@@ -168,8 +181,6 @@ class DXF2Plasmac:
                     'angle': self.lead_angle,
                     'valid': True,
                 }
-        self._set_external_paths()
-        self._set_spotting_paths()
 
     def _dxf_to_paths(self):
         ''' scale geometry, centre at origin, and chain entities into paths '''
@@ -328,9 +339,9 @@ class DXF2Plasmac:
             for key, path in self.paths[layer].items():
                 # only process circles
                 if isinstance(path, dict) and path['r'] < self.spot_diameter / 2:
-                        self.sequences[layer]['cut'].remove(key)
-                        self.sequences[layer]['spot'].append(key)
-                        first_cut += 1
+                    self.sequences[layer]['cut'].remove(key)
+                    self.sequences[layer]['spot'].append(key)
+                    first_cut += 1
 
 # changes #####################################################################
     def toggle_side(self, layer, cut):
@@ -359,15 +370,39 @@ class DXF2Plasmac:
         self.sequences[layer]['start'][cut] = angle
         self.get_points('cut')
 
-    def change_cut_sequence(self, layer, cut, sequence):
-        self.sequences[layer]['cut'].remove(cut)
-        self.sequences[layer]['cut'].insert(sequence - 1, cut)
-        self.get_points('cut')
-#FIXME - spotting???
+    def change_cut_sequence(self, mode, layer, cut, sequence):
+        self.sequences[layer][mode].remove(cut)
+        self.sequences[layer][mode].insert(sequence - 1, cut)
+        self.get_points(mode)
+        # needed because last spot point may change
+        if mode == 'spot':
+            self.get_points('cut')
 
     def change_start_segment(self, layer, cut, segment):
         self.sequences[layer]['start'][cut] = segment
         self.get_points('cut')
+
+    def change_spot_size(self, spot):
+        self.spot_diameter = spot
+        if self.loaded_file:
+            for layer in self.layers:
+                # clear existing spotting list
+                for cut in self.sequences[layer]['spot']:
+                    self.sequences[layer]['cut'].insert(cut, cut)
+                self.sequences[layer]['spot'] = []
+            # get new spotting list
+            self._set_spotting_paths()
+            self.get_points('spot')
+            self.get_points('cut')
+
+    def change_kerf_width(self, kerf):
+        try:
+            self.kerf = float(kerf)
+            if self.loaded_file:
+                self.get_points('cut', True)
+        except ValueError:
+            pass
+
 
 # point gathering #############################################################
     def get_points(self, mode: str, reset=False):
@@ -381,6 +416,8 @@ class DXF2Plasmac:
             ls = 2 # last segment
             last_cut = self.spot_points[ll][lc][ls]['cp']
         for layer in self.layers:
+            if layer in self.ignored:
+                continue
             if mode == 'spot':
                 paths = self.sequences[layer]['spot']
                 if not paths: continue
@@ -660,9 +697,10 @@ class DXF2Plasmac:
         if cut_code:
             gcode.append('; configure a temporary material')
             gcode.append(f'(o=0, nu={nu}, na={na}, ph={ph}, pd={pd}, ch={ch}, fr={fr}, kw={kw})\n')
-            gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
-            gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
-            gcode.append('#<holes> = 1 ; reduce velocity  for small holes\n')
+            if self.small_hole_type:
+                gcode.append(f'#<h_velocity> = {self.small_hole_speed} ; small hole velocity = {self.small_hole_speed}%')
+                gcode.append(f'#<h_diameter> = {self.small_hole_dia} ; small hole diameter')
+                gcode.append(f'#<holes> = {self.small_hole_type} ; reduce velocity  for small holes\n')
             gcode.append('F#<_hal[plasmac.cut-feed-rate]> ; set feed rate\n')
             gcode.extend(cut_code)
         if '\\n' in self.post_amble:
@@ -671,7 +709,8 @@ class DXF2Plasmac:
         else:
             gcode.append(f'{self.post_amble}')
         gcode.append('')
-        gcode.append('#<holes> = 0 ; disable hole sensing\n')
+        if self.small_hole_type:
+            gcode.append('#<holes> = 0 ; disable hole sensing\n')
         gcode.append('M30')
         try:
             with open(gcode_file, 'w') as f:
