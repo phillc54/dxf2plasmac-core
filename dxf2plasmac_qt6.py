@@ -87,23 +87,31 @@ class Canvas(QGraphicsView):
 
     def zoom_all(self):
         ''' zoom to fit with a delay to ensure processing is complete '''
-        self.scene().setSceneRect(self.scene().itemsBoundingRect())
-        QTimer.singleShot(0, self.zoom_all_zoom)
+        scene = self.scene()
+        if scene is not None:
+            scene.setSceneRect(scene.itemsBoundingRect())
+            QTimer.singleShot(0, self.zoom_all_zoom)
 
     def zoom_all_zoom(self):
         ''' complete the zoom '''
-        pad = 8
-        rect = self.scene().itemsBoundingRect()
-        if not rect.isNull():
-            rect.adjust(-pad, -pad, pad, pad)
-            self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        scene = self.scene()
+        if scene is not None:
+            pad = 8
+            rect = scene.itemsBoundingRect()
+            if not rect.isNull():
+                rect.adjust(-pad, -pad, pad, pad)
+                self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
     def zoom_step(self, factor, anchor_pos=None):
         ''' zoom by mouse wheel or button steps '''
         if anchor_pos is None:
-            anchor_pos = self.viewport().rect().center()
+            viewport = self.viewport()
+            if viewport is not None:
+                anchor_pos = viewport.rect().center()
         elif isinstance(anchor_pos, QPointF):
             anchor_pos = anchor_pos.toPoint()
+        if anchor_pos is None:
+            return
         old_pos = self.mapToScene(anchor_pos)
         self.scale(factor, factor)
         new_pos = self.mapToScene(anchor_pos)
@@ -118,13 +126,16 @@ class Canvas(QGraphicsView):
     @override
     def wheelEvent(self, event):
         ''' zoom by wheel '''
-        zoom_factor = 1.05 if event.angleDelta().y() > 0 else (1 / 1.05)
-        self.zoom_step(zoom_factor, event.position())
-        event.accept()
+        if event:
+            zoom_factor = 1.05 if event.angleDelta().y() > 0 else (1 / 1.05)
+            self.zoom_step(zoom_factor, event.position())
+            event.accept()
 
     @override
     def mousePressEvent(self, event):
         ''' start pan by right mouse '''
+        if event is None:
+            return
         if event.button() == Qt.MouseButton.RightButton:
             self._is_panning = True
             self._pan_start = event.pos()
@@ -136,6 +147,8 @@ class Canvas(QGraphicsView):
     @override
     def mouseMoveEvent(self, event):
         ''' pan by mouse drag '''
+        if event is None:
+            return
         if self._is_panning and self._pan_start is not None:
             delta = event.pos() - self._pan_start
             self._pan_start = event.pos()
@@ -146,6 +159,8 @@ class Canvas(QGraphicsView):
 
     @override
     def mouseReleaseEvent(self, event):
+        if event is None:
+            return
         ''' end pan by mouse '''
         if self._is_panning:
             self._is_panning = False
@@ -203,6 +218,8 @@ class OutlineCutPath(OutlinePath):
     @override
     def paint(self, painter, option, widget=None):
         ''' hide item selection rectangle '''
+        if option is None:
+            return
         opt = QStyleOptionGraphicsItem(option)
         opt.state &= ~QStyle.StateFlag.State_Selected
         super().paint(painter, opt, widget)
@@ -210,6 +227,8 @@ class OutlineCutPath(OutlinePath):
     @override
     def hoverMoveEvent(self, event):
         ''' show and update the marker cross position '''
+        if event is None:
+            return
         closest_pt = self.get_closest_point(event.pos())
         self.marker.setPos(self.mapToScene(closest_pt))
         self.marker.setVisible(True)
@@ -237,6 +256,7 @@ class DXFGUI(QStackedWidget):
         self.new_file = ''
         self.gcode_file = ''
         self.selected_item = ''
+        self.last_plot = (0.0, 0.0)
         self.cross_marker = None
         self.canvas_color = '#9a9a9a'
         self.shape_color = '#5d5d5d'
@@ -259,17 +279,17 @@ class DXFGUI(QStackedWidget):
         self.initialized = True
 
     @override
-    def hideEvent(self, event):
+    def hideEvent(self, a0):
         self.settings.setValue('current-path', self.current_path)
         self.settings.setValue('small-holes', self.hole_check.isChecked())
         self.settings.setValue('spot-size', self.spot_size.value())
-        super().hideEvent(event)
+        super().hideEvent(a0)
 
     def set_checkbuttons(self):
         buttons = self.layer_group.findChildren(QCheckBox)
         for button in buttons:
             button.setChecked(True)
-        self.ignored = []
+        self.D2P.ignored = []
         self.show_rapids.setChecked(True)
         self.show_lead_ins.setChecked(True)
         self.show_feeds.setChecked(True)
@@ -380,7 +400,7 @@ class DXFGUI(QStackedWidget):
     def do_plot(self):
         ''' plot the job '''
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
-        self.last_cut = (0.0, 0.0)
+        self.last_plot = (0.0, 0.0)
         self.plot(self.D2P.shape_points, 'shape', True)
         self.plot(self.D2P.spot_points, 'spot', False)
         self.plot(self.D2P.cut_points, 'cut', False)
@@ -425,12 +445,12 @@ class DXFGUI(QStackedWidget):
                     if 'start' not in line:
                         continue
                     # get x and y, invert y
-                    x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_cut[0]
-                    y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_cut[1] * -1
+                    x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_plot[0]
+                    y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_plot[1] * -1
                     x2 = line['end'][0]
                     y2 = line['end'][1] * -1
                     if mode != 'shape':
-                        self.last_cut = (line['end'][0], line['end'][1])
+                        self.last_plot = (line['end'][0], line['end'][1])
                     color = (QColor(self.shape_color) if mode == 'shape' else
                              QColor(self.rapid_color) if segment == 0 else
                              QColor(self.leadin_color) if segment == 1 else
@@ -501,12 +521,13 @@ class DXFGUI(QStackedWidget):
                             item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
                         self.scene.addItem(item)
                     # tag all segments
-                    item.setData(TAG_LAYER, layer)
-                    item.setData(TAG_MODE, mode)
-                    item.setData(TAG_SEQUENCE, str(seq))
-                    item.setData(TAG_SEGMENT, str(line['seg']))
-                    item.setData(TAG_TYPE, seg_type)
-                    item.setData(TAG_COLOR, QColor(color).name())
+                    if item is not None:
+                        item.setData(TAG_LAYER, layer)
+                        item.setData(TAG_MODE, mode)
+                        item.setData(TAG_SEQUENCE, str(seq))
+                        item.setData(TAG_SEGMENT, str(line['seg']))
+                        item.setData(TAG_TYPE, seg_type)
+                        item.setData(TAG_COLOR, QColor(color).name())
         self.hide_paths_by_tag()
         QApplication.restoreOverrideCursor()
 
@@ -646,9 +667,12 @@ class DXFGUI(QStackedWidget):
             self.do_plot()
 
     def get_path_coord_from_global(self, global_pos) -> QPointF:
-        ''' get pathe real coordinate from the global coordinate '''
+        ''' get real path coordinate from the global coordinate '''
         path = self.selected_item
-        viewport_pos = self.canvas.viewport().mapFromGlobal(global_pos)
+        viewport = self.canvas.viewport()
+        if viewport is None:
+            return QPointF()
+        viewport_pos = viewport.mapFromGlobal(global_pos)
         scene_pos = self.canvas.mapToScene(viewport_pos)
         path_pos = path.mapFromScene(scene_pos)
         return path_pos

@@ -234,6 +234,7 @@ class DXFGUI(QStackedWidget):
         self.new_file = ''
         self.gcode_file = ''
         self.selected_item = ''
+        self.last_plot = (0.0, 0.0)
         self.cross_marker = None
         self.canvas_color = '#9a9a9a'
         self.shape_color = '#5d5d5d'
@@ -256,17 +257,17 @@ class DXFGUI(QStackedWidget):
         self.initialized = True
 
     @override
-    def hideEvent(self, event):
+    def hideEvent(self, a0):
         self.settings.setValue('current-path', self.current_path)
         self.settings.setValue('small-holes', self.hole_check.isChecked())
         self.settings.setValue('spot-size', self.spot_size.value())
-        super().hideEvent(event)
+        super().hideEvent(a0)
 
     def set_checkbuttons(self):
         buttons = self.layer_group.findChildren(QCheckBox)
         for button in buttons:
             button.setChecked(True)
-        self.ignored = []
+        self.D2P.ignored = []
         self.show_rapids.setChecked(True)
         self.show_lead_ins.setChecked(True)
         self.show_feeds.setChecked(True)
@@ -377,7 +378,7 @@ class DXFGUI(QStackedWidget):
     def do_plot(self):
         ''' plot the job '''
         QApplication.setOverrideCursor(Qt.BusyCursor)
-        self.last_cut = (0.0, 0.0)
+        self.last_plot = (0.0, 0.0)
         self.plot(self.D2P.shape_points, 'shape', True)
         self.plot(self.D2P.spot_points, 'spot', False)
         self.plot(self.D2P.cut_points, 'cut', False)
@@ -422,12 +423,12 @@ class DXFGUI(QStackedWidget):
                     if 'start' not in line:
                         continue
                     # get x and y, invert y
-                    x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_cut[0]
-                    y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_cut[1] * -1
+                    x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_plot[0]
+                    y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_plot[1] * -1
                     x2 = line['end'][0]
                     y2 = line['end'][1] * -1
                     if mode != 'shape':
-                        self.last_cut = (line['end'][0], line['end'][1])
+                        self.last_plot = (line['end'][0], line['end'][1])
                     color = (QColor(self.shape_color) if mode == 'shape' else
                              QColor(self.rapid_color) if segment == 0 else
                              QColor(self.leadin_color) if segment == 1 else
