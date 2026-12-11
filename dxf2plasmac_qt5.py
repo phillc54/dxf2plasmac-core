@@ -99,7 +99,7 @@ class Canvas(QGraphicsView):
             self.fitInView(rect, Qt.KeepAspectRatio)
 
     def zoom_step(self, factor, anchor_pos=None):
-        ''' zoom  by mouse wheel or button steps'''
+        ''' zoom by mouse wheel or button steps '''
         if anchor_pos is None:
             anchor_pos = self.viewport().rect().center()
         old_pos = self.mapToScene(anchor_pos)
@@ -109,7 +109,7 @@ class Canvas(QGraphicsView):
         self.translate(delta.x(), delta.y())
 
     def pan_step(self, x, y):
-        ''' pan by right mouse drag or buttons'''
+        ''' pan by right mouse drag or buttons '''
         scale = self.transform().m11()
         self.translate(x / scale, y / scale)
 
@@ -421,6 +421,7 @@ class DXFGUI(QStackedWidget):
                     line = points[layer][cut][segment]
                     if 'start' not in line:
                         continue
+                    # get x and y, invert y
                     x1 = line['start'][0] if segment > 0 or mode == 'shape' else self.last_cut[0]
                     y1 = line['start'][1] * -1 if segment > 0 or mode == 'shape' else self.last_cut[1] * -1
                     x2 = line['end'][0]
@@ -778,7 +779,7 @@ class DXFGUI(QStackedWidget):
                 case 'Change Spot Sequence':
                     self.cut_sequence_changed(mode, cut, seq, layer)
                 case 'Change Cut Sequence':
-                    self.cut_sequence_changed(mode,cut, seq, layer)
+                    self.cut_sequence_changed(mode, cut, seq, layer)
                 case 'Internal \u2192 External' | 'External \u2192 Internal':
                     self.D2P.toggle_side(layer, cut)
                 case 'Set As Start Point':
@@ -825,7 +826,6 @@ class DXFGUI(QStackedWidget):
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(2)
         # canvas at row 1 column 1
-        layout.addWidget(self.canvas, 1, 1)
         layout.addWidget(self.canvas, 1, 1)
         # toolbar at row 0
         self.toolbar = QHBoxLayout()
